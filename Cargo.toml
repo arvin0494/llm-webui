@@ -16,7 +16,8 @@ serde_json = "1"
 # Async runtime driving axum and the LLM proxy; macros + rt-multi-thread also serve #[tokio::test]; signal is for graceful shutdown.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 # HTTP client that proxies every LLM call server-side; 0.13's default TLS is rustls, so no OpenSSL is required.
-reqwest = { version = "0.13", features = ["json", "stream"] }
+# The "query" feature (RequestBuilder::query) is optional since 0.13 and serves the SearXNG web_search tool.
+reqwest = { version = "0.13", features = ["json", "stream", "query"] }
 # Read and write config.toml.
 toml = "0.8"
 # Stream adapter that turns reqwest byte chunks into our SSE events.

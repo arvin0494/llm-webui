@@ -1360,12 +1360,17 @@ async fn patch_chat_system_prompt() {
 /// One streamed tool-call round for the mock upstream: arguments arrive in
 /// two fragments, like real servers send them.
 fn tool_round(name: &str, args_frag1: &str, args_frag2: &str) -> Vec<String> {
+    // JSON-escape the fragments: argument text carries raw double quotes
+    // (e.g. {"query":...}), which would otherwise break the SSE line.
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     vec![
         format!(
-            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"function\":{{\"name\":\"{name}\",\"arguments\":\"{args_frag1}\"}}}}]}}}}]}}"
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"function\":{{\"name\":\"{name}\",\"arguments\":\"{}\"}}}}]}}}}]}}",
+            esc(args_frag1)
         ),
         format!(
-            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":\"{args_frag2}\"}}}}]}}}}]}}"
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":\"{}\"}}}}]}}}}]}}",
+            esc(args_frag2)
         ),
     ]
 }

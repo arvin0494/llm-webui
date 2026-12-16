@@ -153,13 +153,12 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> String {
         return "error: only http/https urls can be fetched".to_string();
     }
     // SSRF guard: the model must not reach LAN/loopback services through
-    // this tool. The one exception is the configured SearXNG host (the user
-    // pointed us at it deliberately; tests use it for the mock page too).
-    let allowed_host = reqwest::Url::parse(searxng_url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string));
-    let host = url.host_str().unwrap_or("").to_string();
-    if Some(&host) != allowed_host.as_ref() {
+    // this tool. The one exception is the configured SearXNG origin itself
+    // (the user pointed us at it deliberately; tests use it for the mock
+    // page too). Comparing origins, not just hosts: a loopback SearXNG must
+    // not license fetching any other port on localhost.
+    let allowed_origin = reqwest::Url::parse(searxng_url.trim()).ok().map(|u| origin(&u));
+    if Some(&origin(&url)) != allowed_origin.as_ref() {
         if let Err(msg) = check_public_host(&url).await {
             return format!("error: {msg}");
         }
@@ -201,12 +200,22 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> String {
     cap_chars(stripped, FETCH_CAP)
 }
 
+/// Scheme + host + effective port: one exact origin, used to decide whether
+/// a fetch target is the configured SearXNG origin itself.
+fn origin(u: &reqwest::Url) -> (String, String, Option<u16>) {
+    (
+        u.scheme().to_string(),
+        u.host_str().unwrap_or("").to_string(),
+        u.port_or_known_default(),
+    )
+}
+
 /// Resolve the host and refuse if any address is not public. (A DNS-rebinding
 /// race between this check and the fetch remains theoretically possible;
 /// acceptable for a single-user LAN tool, noted here so it is a choice.)
 async fn check_public_host(url: &reqwest::Url) -> Result<(), String> {
     let host = url.host_str().ok_or("url has no host")?;
-    let port = url.port_or_known_port().unwrap_or(80);
+    let port = url.port_or_known_default().unwrap_or(80);
     // IP literals need no DNS.
     if let Ok(ip) = host.parse::<IpAddr>() {
         return if is_public_ip(&ip) {
