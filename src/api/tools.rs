@@ -134,7 +134,7 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> T
         Err(e) => return ToolOutput::text_only(format!("error: search response was not JSON: {e}")),
     };
     let text = format_results(&body);
-    let mut images = result_images(&body);
+    let mut images = result_images(&body, base);
     if images.is_empty() {
         // General results often carry no thumbnails; one images-category
         // query fills the strip. UI only — failures just mean no strip.
@@ -147,7 +147,7 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> T
         {
             if resp.status().is_success() {
                 if let Ok(img_body) = resp.json::<Value>().await {
-                    images = result_images(&img_body);
+                    images = result_images(&img_body, base);
                 }
             }
         }
@@ -169,22 +169,36 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> T
 
 /// Thumbnails from SearXNG results: {title, url (source page), thumb}.
 /// Only http(s) thumbnails, at most 6.
-fn result_images(body: &Value) -> Vec<Value> {
+fn result_images(body: &Value, base: &str) -> Vec<Value> {
+    // SearXNG image_proxy returns relative thumbnail_src paths; resolve
+    // them against the SearXNG origin instead of dropping them.
+    let resolve = |u: &str| -> String {
+        if u.starts_with("http://") || u.starts_with("https://") {
+            u.to_string()
+        } else {
+            reqwest::Url::parse(&format!("{}/", base.trim_end_matches('/')))
+                .ok()
+                .and_then(|b| b.join(u).ok())
+                .map(|j| j.to_string())
+                .unwrap_or_default()
+        }
+    };
     let mut out = Vec::new();
     if let Some(results) = body.get("results").and_then(Value::as_array) {
         for r in results {
-            let thumb = ["thumbnail_src", "thumbnail", "img_src"]
+            let thumb_raw = ["thumbnail_src", "thumbnail", "img_src"]
                 .iter()
                 .find_map(|k| r.get(k).and_then(Value::as_str))
                 .unwrap_or("");
+            let thumb = resolve(thumb_raw);
             if !(thumb.starts_with("http://") || thumb.starts_with("https://")) {
                 continue;
             }
-            let full = r.get("img_src").and_then(Value::as_str).unwrap_or(thumb);
+            let full = resolve(r.get("img_src").and_then(Value::as_str).unwrap_or(&thumb));
             out.push(json!({
                 "title": r.get("title").and_then(Value::as_str).unwrap_or(""),
                 "url": r.get("url").and_then(Value::as_str).unwrap_or(""),
-                "thumb": thumb,
+                "thumb": thumb.clone(),
                 "img": full,
             }));
             if out.len() >= 6 {
@@ -282,6 +296,70 @@ fn origin(u: &reqwest::Url) -> (String, String, Option<u16>) {
         u.host_str().unwrap_or("").to_string(),
         u.port_or_known_default(),
     )
+}
+
+/// GET /api/image?url=… — image proxy for search thumbnails and markdown
+/// images the model embeds. Browsers get blocked by hotlink protection and
+/// cannot reach a docker-internal SearXNG; the backend can. Same SSRF guard
+/// as fetch_url (public hosts, plus the exact SearXNG origin).
+pub async fn image_proxy(
+    axum::extract::State(state): axum::extract::State<crate::server::AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    let fail = |code: StatusCode, msg: &str| (code, msg.to_string()).into_response();
+    let raw = q.get("url").map(String::as_str).unwrap_or("");
+    let url = match reqwest::Url::parse(raw) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => return fail(StatusCode::BAD_REQUEST, "bad url"),
+    };
+    let searxng_url = state
+        .config
+        .lock()
+        .map(|c| c.searxng_url.clone())
+        .unwrap_or_default();
+    let allowed_origin = reqwest::Url::parse(searxng_url.trim()).ok().map(|u| origin(&u));
+    if Some(&origin(&url)) != allowed_origin.as_ref() {
+        if check_public_host(&url).await.is_err() {
+            return fail(StatusCode::FORBIDDEN, "non-public host");
+        }
+    }
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(TOOL_TIMEOUT)
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return fail(StatusCode::BAD_GATEWAY, "client error"),
+    };
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(_) => return fail(StatusCode::BAD_GATEWAY, "fetch failed"),
+    };
+    if !resp.status().is_success() {
+        return fail(StatusCode::BAD_GATEWAY, "upstream error");
+    }
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !ctype.starts_with("image/") {
+        return fail(StatusCode::BAD_GATEWAY, "not an image");
+    }
+    match resp.bytes().await {
+        Ok(bytes) if bytes.len() <= 12 * 1024 * 1024 => (
+            [
+                (header::CONTENT_TYPE, ctype),
+                (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        _ => fail(StatusCode::BAD_GATEWAY, "image too large or unreadable"),
+    }
 }
 
 /// Resolve the host and refuse if any address is not public. (A DNS-rebinding

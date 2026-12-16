@@ -404,7 +404,11 @@ const PURIFY_OPTS = {
 };
 
 function mdToHtml(text) {
-  return DOMPurify.sanitize(marked.parse(String(text), { breaks: true, gfm: true }), PURIFY_OPTS);
+  const html = DOMPurify.sanitize(marked.parse(String(text), { breaks: true, gfm: true }), PURIFY_OPTS);
+  // External images go through the backend proxy: hotlink protection and
+  // unreachable thumbnail hosts otherwise leave broken images sometimes.
+  return html.replace(/<img([^>]*?) src="(https?:[^"]+)"/g, (m, pre, src) =>
+    '<img' + pre + ' src="/api/image?url=' + encodeURIComponent(src.replace(/&amp;/g, '&')) + '" loading="lazy" onerror="this.remove()"');
 }
 
 // --- message rows -----------------------------------------------------------
@@ -707,7 +711,8 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
               a.rel = 'noopener noreferrer';
               a.title = im.title || '';
               const img = document.createElement('img');
-              img.src = im.thumb;
+              img.src = '/api/image?url=' + encodeURIComponent(im.thumb);
+              img.onerror = () => a.remove();
               img.alt = im.title || '';
               img.loading = 'lazy';
               a.appendChild(img);

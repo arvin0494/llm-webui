@@ -9,7 +9,7 @@ use axum::{
     Router,
 };
 
-use crate::api::{chats, completions, settings, status, uploads};
+use crate::api::{chats, completions, settings, status, tools, uploads};
 use crate::config::AppConfig;
 use crate::db::Db;
 
@@ -74,6 +74,7 @@ pub fn build_router(state: AppState) -> Router {
             get(settings::get_settings).put(settings::put_settings),
         )
         .route("/api/status", get(status::status))
+        .route("/api/image", get(tools::image_proxy))
         // Uploads are bounded by the configured cap; 0 rejects every upload
         // (test knob). Read once at router build, lock dropped immediately.
         .layer(DefaultBodyLimit::max({
