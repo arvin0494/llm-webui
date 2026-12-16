@@ -45,8 +45,7 @@ It is the visual/behavioral reference; the Rust app is its production rewrite
 ## Constraints
 
 - No `unwrap()` in request handlers; proper errors everywhere.
-- Comments in plain Tagalog explaining what the line does and why; never
-  second-person "mo".
+- Comments in English explaining what the line does and why it is needed.
 - Dependencies minimal; each crate justified.
 - One build step at a time; compile after each; commit after each finished step.
 - axum default body limit (2 MB) would break video uploads → raise it
