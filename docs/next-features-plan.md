@@ -2,8 +2,9 @@
 
 Status: proposed 2026-12-16. Done so far: the inline HTML preview
 (`9165ed10`, since evolved into the artifacts panel with auto-open for
-complete html/md/text artifacts, `a47c78d` + `38bb591`) and Phase 1
-(system prompt: global setting + per-chat override). Build one phase at a
+complete html/md/text artifacts, `a47c78d` + `38bb591`), Phase 1
+(system prompt: global setting + per-chat override) and Phase 2
+(real markdown: vendored marked + DOMPurify). Build one phase at a
 time, in order;
 each phase is one commit and must leave `cargo test` green. English comments
 only. No CDN, no frontend build step, no new crate unless a phase says so.

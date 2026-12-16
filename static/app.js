@@ -350,50 +350,42 @@ $('toggleSide').onclick = () => {
   else document.body.classList.toggle('side-closed');
 };
 
-// --- markdown-ish rendering (ported) ----------------------------------------
-function renderLite(text) {
-  const parts = String(text).split(/```/);
-  let html = '';
-  parts.forEach((part, i) => {
-    if (i % 2 === 1) {
-      const nl = part.indexOf('\n');
-      const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
-      const code = nl >= 0 ? part.slice(nl + 1) : part;
+// --- markdown rendering (vendored marked + DOMPurify) -------------------------
+// marked parses GitHub-flavored markdown; DOMPurify then strips anything
+// executable from the result, so model output can never inject script. The
+// renderer overrides keep the code-figure wrapper (language label, Copy and
+// Preview buttons) intact and open links in a new tab safely.
+marked.use({
+  renderer: {
+    code(tok) {
+      const lang = String(tok.lang || '').split(/\s+/)[0];
       // html/md/text blocks get a Preview button: the content renders in
       // the sandboxed artifacts panel (see the click delegation below).
       const preview = previewKind(lang)
         ? '<button type="button" class="previewCode">Preview</button>' : '';
-      html += '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
+      return '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
         '<span class="codeBtns">' + preview +
         '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption>' +
-        '<pre><code>' + esc(code) + '</code></pre></figure>';
-    } else {
-      const lines = part.split('\n');
-      let ul = null;
-      for (const raw of lines) {
-        const line = raw.trimEnd();
-        const m = line.match(/^\s*[-*]\s+(.*)/);
-        if (m) {
-          if (!ul) { ul = ['<ul>']; }
-          ul.push('<li>' + inline(m[1]) + '</li>');
-          continue;
-        }
-        if (ul) { ul.push('</ul>'); html += ul.join(''); ul = null; }
-        if (!line.trim()) continue;
-        const h = line.match(/^(#{1,3})\s+(.*)/);
-        if (h) html += '<h4>' + inline(h[2]) + '</h4>';
-        else html += '<p>' + inline(line) + '</p>';
-      }
-      if (ul) { ul.push('</ul>'); html += ul.join(''); }
-    }
-  });
-  return html;
-  function inline(s) {
-    return esc(s)
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/\n/g, '<br>');
-  }
+        '<pre><code>' + esc(tok.text) + '</code></pre></figure>';
+    },
+    link(tok) {
+      const title = tok.title ? ' title="' + esc(tok.title) + '"' : '';
+      return '<a href="' + esc(tok.href) + '" target="_blank" rel="noopener noreferrer"' +
+        title + '>' + this.parser.parseInline(tok.tokens) + '</a>';
+    },
+  },
+});
+
+const PURIFY_OPTS = {
+  // Keep the code-figure wrapper the renderer override above emits, plus the
+  // target attribute the link override needs (DOMPurify's default allow-list
+  // drops target); everything else stays on the defaults.
+  ADD_TAGS: ['figure', 'figcaption', 'button'],
+  ADD_ATTR: ['target'],
+};
+
+function mdToHtml(text) {
+  return DOMPurify.sanitize(marked.parse(String(text), { breaks: true, gfm: true }), PURIFY_OPTS);
 }
 
 // --- message rows -----------------------------------------------------------
@@ -408,7 +400,7 @@ function addMsg(role, text, opts) {
   const head = document.createElement('div'); head.className = 'msgHead';
   head.textContent = role === 'user' ? 'You' : ($('model').value.trim() || 'Assistant');
   const body = document.createElement('div'); body.className = 'msgBody';
-  body.innerHTML = renderLite(text);
+  body.innerHTML = mdToHtml(text);
   if (opts.img) { const im = document.createElement('img'); im.className = 'att'; im.src = opts.img; body.appendChild(im); }
   if (opts.vid) { const v = document.createElement('video'); v.className = 'att'; v.src = opts.vid; v.controls = true; body.appendChild(v); }
   const acts = document.createElement('div'); acts.className = 'actions';
@@ -670,7 +662,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           }
           if (d.content) {
             out += d.content;
-            answer.innerHTML = renderLite(out);
+            answer.innerHTML = mdToHtml(out);
             autoScroll();
           }
         } else if (curEvent === 'done') {
@@ -688,7 +680,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           finishThinking(think, reasoning);
           if (out) {
             // Partial arrived before the failure; the server kept it.
-            answer.innerHTML = renderLite(out) + '<div class="err">' + esc(msg) + '</div>';
+            answer.innerHTML = mdToHtml(out) + '<div class="err">' + esc(msg) + '</div>';
             meta.textContent = 'Interrupted';
             addRegen(row);
             pushAssistant(out, reasoning, 'Interrupted');
@@ -701,7 +693,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
     if (!gotDone && !gotError) {
       // The connection cut without a terminal event (server died mid-stream).
       finishThinking(think, reasoning);
-      answer.innerHTML = (out ? renderLite(out) : '') + '<div class="err">Stream ended unexpectedly.</div>';
+      answer.innerHTML = (out ? mdToHtml(out) : '') + '<div class="err">Stream ended unexpectedly.</div>';
       if (out) { addRegen(row); pushAssistant(out, reasoning, 'Interrupted'); }
     }
   } catch (e) {
@@ -775,7 +767,7 @@ function closePreview() {
 $('closePreview').onclick = closePreview;
 
 // --- preview kinds and auto-open ---------------------------------------------
-// html renders as-is in the sandboxed frame; md renders through renderLite
+// html renders as-is in the sandboxed frame; md renders through mdToHtml
 // (everything escaped, so no raw HTML can escape) into a minimal document;
 // text shows verbatim in a <pre>. All three ride the same iframe so the
 // opaque-origin sandbox protects every kind alike.
@@ -796,7 +788,7 @@ function previewDoc(kind, code) {
   const head = '<!doctype html><html><head><meta charset="utf-8">';
   if (kind === 'html') return code;
   if (kind === 'md') {
-    return head + MD_STYLE + '</head><body>' + renderLite(code) + '</body></html>';
+    return head + MD_STYLE + '</head><body>' + mdToHtml(code) + '</body></html>';
   }
   return head + '<style>body{font:13px/1.5 ui-monospace,monospace;margin:0;' +
     'padding:14px;white-space:pre-wrap;word-break:break-word}</style>' +

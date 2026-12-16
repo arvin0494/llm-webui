@@ -17,6 +17,9 @@ use crate::db::Db;
 const INDEX: &str = include_str!("../static/index.html");
 const STYLE_CSS: &str = include_str!("../static/style.css");
 const APP_JS: &str = include_str!("../static/app.js");
+// Vendored frontend libraries (see static/VENDOR.md for provenance).
+const MARKED_JS: &str = include_str!("../static/vendor/marked.min.js");
+const PURIFY_JS: &str = include_str!("../static/vendor/purify.min.js");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -39,11 +42,21 @@ async fn app_js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS)
 }
 
+async fn marked_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], MARKED_JS)
+}
+
+async fn purify_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], PURIFY_JS)
+}
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/style.css", get(style_css))
         .route("/app.js", get(app_js))
+        .route("/vendor/marked.min.js", get(marked_js))
+        .route("/vendor/purify.min.js", get(purify_js))
         .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
