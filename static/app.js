@@ -110,7 +110,22 @@ async function saveSettings() {
   await probeStatus();
 }
 
-/// Probe the backend for LLM server health: header dot, model datalist and
+/// Set the header model picker to `value`, adding it as an option first
+/// when the server list does not carry it (a saved/chat model must stay
+/// selectable even while the server is down or lists other models).
+function setModel(value) {
+  const sel = $('model');
+  if (value && ![...sel.options].some(o => o.value === value)) {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = value;
+    sel.appendChild(o);
+  }
+  sel.value = value || '';
+  $('wModel').textContent = value || '—';
+}
+
+/// Probe the backend for LLM server health: header dot, model options and
 /// a prefill when the current model is empty or missing from the list.
 async function probeStatus() {
   const dot = $('statusDot');
@@ -118,12 +133,25 @@ async function probeStatus() {
   try {
     const st = await api('GET', '/api/status');
     const models = st.models || [];
-    modelOptions = models;
-    if (!$('modelMenu').hidden) renderModelMenu();
     const cur = $('model').value.trim();
+    const sel = $('model');
+    sel.innerHTML = '';
+    for (const m of models) {
+      const o = document.createElement('option');
+      o.value = m;
+      o.textContent = m;
+      sel.appendChild(o);
+    }
     if (st.ok && models.length && (!cur || !models.includes(cur))) {
-      $('model').value = models[0];
-      $('wModel').textContent = models[0];
+      setModel(models[0]);
+    } else {
+      if (!models.length && !cur) {
+        const o = document.createElement('option');
+        o.value = '';
+        o.textContent = 'Model';
+        sel.appendChild(o);
+      }
+      setModel(cur); // re-adds cur as an option when the list lacks it
     }
     dot.className = 'dot ' + (st.ok ? 'ok' : 'bad');
     dot.title = st.ok
@@ -250,8 +278,7 @@ async function openChat(id) {
   catch (e) { alert('Could not open chat: ' + e.message); return; }
   currentId = id;
   currentChat = detail;
-  $('model').value = detail.model || '';
-  $('wModel').textContent = detail.model || '—';
+  setModel(detail.model || '');
   renderMessages(detail.messages);
   renderList();
   document.body.classList.remove('show-side');
@@ -459,70 +486,7 @@ $('stop').onclick = () => { if (aborter) aborter.abort(); };
 document.querySelectorAll('.pill').forEach(p => {
   p.onclick = () => { $('input').value = p.textContent; send(); };
 });
-$('model').addEventListener('input', () => {
-  $('wModel').textContent = $('model').value.trim() || '—';
-  if (!$('modelMenu').hidden) renderModelMenu(); // live-filter the open menu
-});
-
-// --- model picker dropdown -----------------------------------------------------
-// Replaces the native <datalist>: browsers open it unpredictably (Firefox
-// needs typing, Chrome filters by the prefilled value) and its popup cannot
-// be opened on demand. This menu opens on chevron click or field focus,
-// filters as you type, and closes on outside click / Escape / pick. Free-text
-// model names still work — the input stays a plain text field.
-let modelOptions = [];
-
-function renderModelMenu() {
-  const menu = $('modelMenu');
-  const filter = $('model').value.trim().toLowerCase();
-  menu.innerHTML = '';
-  for (const m of modelOptions) {
-    if (filter && !m.toLowerCase().includes(filter)) continue;
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = m;
-    if (m === $('model').value.trim()) b.className = 'sel';
-    b.onclick = () => {
-      $('model').value = m;
-      $('wModel').textContent = m;
-      closeModelMenu();
-    };
-    menu.appendChild(b);
-  }
-  if (!menu.children.length) {
-    const d = document.createElement('div');
-    d.className = 'empty';
-    d.textContent = 'No models available';
-    menu.appendChild(d);
-  }
-}
-
-function openModelMenu() {
-  $('modelMenu').hidden = false;
-  renderModelMenu();
-  if (modelOptions.length) return;
-  // First open can race /api/status; fetch lazily so an early click is not
-  // an empty box.
-  api('GET', '/api/status')
-    .then(st => { modelOptions = st.models || []; renderModelMenu(); })
-    .catch(() => renderModelMenu());
-}
-
-function closeModelMenu() {
-  $('modelMenu').hidden = true;
-}
-
-$('chevIcon').onclick = () => {
-  if ($('modelMenu').hidden) openModelMenu();
-  else closeModelMenu();
-};
-$('model').addEventListener('focus', openModelMenu);
-document.addEventListener('click', e => {
-  if (!$('modelMenu').hidden && !e.target.closest('.modelWrap')) closeModelMenu();
-});
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !$('modelMenu').hidden) closeModelMenu();
-});
+$('model').addEventListener('change', () => { $('wModel').textContent = $('model').value.trim() || '—'; });
 
 // --- send + streaming -------------------------------------------------------------
 function setStreaming(on) {
@@ -739,17 +703,14 @@ window.addEventListener('keydown', e => {
 
 // --- init ----------------------------------------------------------------------------
 // Surface the stored model in the header before the status probe runs, so a
-// saved model never hides behind an empty input; the probe then fills the
-// datalist and only prefills when the current model is empty or unknown.
+// saved model never hides behind an empty picker; the probe then fills the
+// options and only prefills when the current model is empty or unknown.
 (async () => {
   try {
     const s = await api('GET', '/api/settings');
-    if (!$('model').value.trim() && s.model) {
-      $('model').value = s.model;
-      $('wModel').textContent = s.model;
-    }
+    if (!$('model').value.trim() && s.model) setModel(s.model);
   } catch (e) {
-    /* header stays empty; the user can type or let the probe prefill */
+    /* header stays empty; the probe prefills from the server list */
   }
   probeStatus(); // fire-and-forget (it never rejects)
 })();

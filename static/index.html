@@ -22,9 +22,12 @@
   <header>
     <button id="toggleSide" class="iconBtn" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
     <div class="modelWrap">
-      <input type="text" id="model" placeholder="Model" autocomplete="off" aria-label="Model">
-      <span id="chevIcon" title="Choose model"></span>
-      <div id="modelMenu" hidden></div>
+      <!-- A real <select>: a text input filters datalist options by the
+           typed value (other models vanish after a pick) and attracts
+           browser autofill popups (Firefox Relay's email-alias offer).
+           A select always lists every model and is never an email field. -->
+      <select id="model" aria-label="Model"><option value="">Model</option></select>
+      <span id="chevIcon"></span>
     </div>
     <div class="spacer"></div>
     <span id="statusDot" class="dot busy" title="Status not checked yet"></span>
