@@ -972,3 +972,135 @@ async fn status_unreachable_is_graceful() {
     );
     handle.abort();
 }
+
+// --- attachment serving: HTTP Range (video seeking) ---------------------------
+
+#[tokio::test]
+async fn attachment_range_request() {
+    let dir = temp_dir("att-range");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let id = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json::<Value>()
+        .await
+        .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+
+    let resp = client
+        .get(format!("{app_url}/attachments/{id}"))
+        .header("Range", "bytes=2-5")
+        .send()
+        .await
+        .expect("range get");
+    assert_eq!(resp.status().as_u16(), 206);
+    assert_eq!(
+        resp.headers().get("content-range").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes 2-5/8")
+    );
+    assert_eq!(
+        resp.headers().get("accept-ranges").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes")
+    );
+    assert_eq!(resp.bytes().await.expect("bytes").as_ref(), &PNG_BYTES[2..=5]);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn attachment_suffix_range() {
+    let dir = temp_dir("att-suffix");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let id = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json::<Value>()
+        .await
+        .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+
+    let resp = client
+        .get(format!("{app_url}/attachments/{id}"))
+        .header("Range", "bytes=-4")
+        .send()
+        .await
+        .expect("suffix get");
+    assert_eq!(resp.status().as_u16(), 206);
+    assert_eq!(
+        resp.headers().get("content-range").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes 4-7/8")
+    );
+    assert_eq!(resp.bytes().await.expect("bytes").as_ref(), &PNG_BYTES[4..]);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn attachment_range_not_satisfiable() {
+    let dir = temp_dir("att-416");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let id = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json::<Value>()
+        .await
+        .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+
+    let resp = client
+        .get(format!("{app_url}/attachments/{id}"))
+        .header("Range", "bytes=10-")
+        .send()
+        .await
+        .expect("416 get");
+    assert_eq!(resp.status().as_u16(), 416);
+    assert_eq!(
+        resp.headers().get("content-range").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes */8")
+    );
+    assert_eq!(
+        resp.headers().get("accept-ranges").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes")
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn attachment_full_file_has_accept_ranges() {
+    let dir = temp_dir("att-full");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let id = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json::<Value>()
+        .await
+        .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+
+    let resp = client
+        .get(format!("{app_url}/attachments/{id}"))
+        .send()
+        .await
+        .expect("full get");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(
+        resp.headers().get("accept-ranges").map(|v| v.to_str().unwrap_or("")),
+        Some("bytes")
+    );
+    assert_eq!(
+        resp.headers().get("content-length").map(|v| v.to_str().unwrap_or("")),
+        Some("8")
+    );
+    assert_eq!(resp.bytes().await.expect("bytes").as_ref(), &PNG_BYTES[..]);
+    handle.abort();
+}

@@ -2,12 +2,13 @@
 // them under {data_dir}/attachments/. Uploads are ordinary bytes to our own
 // backend; the browser never talks to the LLM server directly.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use axum::{
     extract::multipart::MultipartError,
     extract::{Multipart, Path, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -147,21 +148,216 @@ pub async fn upload(
 }
 
 /// GET /attachments/{id} — serve stored bytes with the mime of their
-/// extension. 404 when the row or the file is missing.
+/// extension. Honours single-range `bytes=` requests with 206 so <video>
+/// previews can seek; without a usable range the whole file is served
+/// (200). 404 when the row or the file is missing.
 pub async fn get_attachment(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let row = state
         .db
         .get_attachment(id)?
         .ok_or_else(|| AppError::NotFound(format!("attachment {id} not found")))?;
-    let bytes = std::fs::read(&row.file_path).map_err(|_| {
+    let meta = std::fs::metadata(&row.file_path).map_err(|_| {
         AppError::NotFound(format!("attachment {id} file missing on disk"))
     })?;
+    let total = meta.len();
     let ext = std::path::Path::new(&row.file_path)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
-    Ok(([(header::CONTENT_TYPE, mime_for_ext(ext))], bytes).into_response())
+    let mime = mime_for_ext(ext).to_string();
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match parse_range(range, total) {
+        RangeOutcome::Ignore => {
+            let bytes = std::fs::read(&row.file_path).map_err(|_| {
+                AppError::Internal(format!("attachment {id} unreadable"))
+            })?;
+            Ok((
+                [
+                    (header::CONTENT_TYPE, mime.as_str()),
+                    (header::ACCEPT_RANGES, "bytes"),
+                ],
+                bytes,
+            )
+                .into_response())
+        }
+        RangeOutcome::Unsatisfiable => Ok((
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [
+                (header::CONTENT_RANGE, format!("bytes */{total}")),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+            ],
+            "",
+        )
+            .into_response()),
+        RangeOutcome::Slice { start, end } => {
+            // Read only the requested slice: seeking inside a large video
+            // stays O(slice) instead of O(file).
+            let mut file = std::fs::File::open(&row.file_path).map_err(|_| {
+                AppError::NotFound(format!("attachment {id} file missing on disk"))
+            })?;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|_| AppError::Internal(format!("attachment {id} seek failed")))?;
+            let mut buf = vec![0u8; (end - start + 1) as usize];
+            file.read_exact(&mut buf)
+                .map_err(|_| AppError::Internal(format!("attachment {id} slice unreadable")))?;
+            Ok((
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}")),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                ],
+                buf,
+            )
+                .into_response())
+        }
+    }
+}
+
+/// Outcome of parsing a `Range` header against a file of `total` bytes.
+#[derive(Debug, PartialEq)]
+enum RangeOutcome {
+    /// No usable range (missing, malformed, or multi-range): serve the
+    /// whole file as 200.
+    Ignore,
+    /// Syntactically valid but nothing available: 416.
+    Unsatisfiable,
+    /// Inclusive byte slice to serve as 206.
+    Slice { start: u64, end: u64 },
+}
+
+/// Parse a single `bytes=` range for a file of `total` bytes.
+///
+/// Accepted forms: `bytes=start-end`, `bytes=start-`, `bytes=-suffix`.
+/// Everything else — malformed syntax, a non-bytes unit, multiple ranges —
+/// yields `Ignore`: RFC 9110 lets a server skip ranges it does not
+/// understand, and a full 200 keeps playback working regardless.
+fn parse_range(header: Option<&str>, total: u64) -> RangeOutcome {
+    let Some(value) = header.map(str::trim) else {
+        return RangeOutcome::Ignore;
+    };
+    let Some((unit, spec)) = value.split_once('=') else {
+        return RangeOutcome::Ignore;
+    };
+    if !unit.eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return RangeOutcome::Ignore;
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return RangeOutcome::Ignore; // "bytes=5" is not a range form
+    };
+    // "absent" and "present but not a number" differ: the latter is
+    // malformed (Ignore), the former is an open end of a range form.
+    let start = match start_s.trim() {
+        "" => None,
+        s => match s.parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => return RangeOutcome::Ignore,
+        },
+    };
+    let end = match end_s.trim() {
+        "" => None,
+        s => match s.parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => return RangeOutcome::Ignore,
+        },
+    };
+    if start.is_none() && end.is_none() {
+        return RangeOutcome::Ignore; // "bytes=-"
+    }
+    if total == 0 {
+        return RangeOutcome::Unsatisfiable;
+    }
+    match (start, end) {
+        (None, Some(suffix)) => {
+            if suffix == 0 {
+                RangeOutcome::Unsatisfiable
+            } else {
+                RangeOutcome::Slice {
+                    start: total.saturating_sub(suffix),
+                    end: total - 1,
+                }
+            }
+        }
+        (Some(s), None) => {
+            if s >= total {
+                RangeOutcome::Unsatisfiable
+            } else {
+                RangeOutcome::Slice {
+                    start: s,
+                    end: total - 1,
+                }
+            }
+        }
+        (Some(s), Some(e)) => {
+            if s >= total {
+                RangeOutcome::Unsatisfiable
+            } else if s > e {
+                RangeOutcome::Ignore // reversed bounds are not a valid range
+            } else {
+                RangeOutcome::Slice {
+                    start: s,
+                    end: e.min(total - 1),
+                }
+            }
+        }
+        (None, None) => RangeOutcome::Ignore,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_range_valid_forms() {
+        assert_eq!(parse_range(None, 8), RangeOutcome::Ignore);
+        assert_eq!(
+            parse_range(Some("bytes=2-5"), 8),
+            RangeOutcome::Slice { start: 2, end: 5 }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=2-"), 8),
+            RangeOutcome::Slice { start: 2, end: 7 }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-4"), 8),
+            RangeOutcome::Slice { start: 4, end: 7 }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-100"), 8),
+            RangeOutcome::Slice { start: 0, end: 7 }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=6-100"), 8),
+            RangeOutcome::Slice { start: 6, end: 7 }
+        );
+        assert_eq!(
+            parse_range(Some("  bytes=1-3 "), 8),
+            RangeOutcome::Slice { start: 1, end: 3 }
+        );
+    }
+
+    #[test]
+    fn parse_range_unsatisfiable_and_ignored() {
+        assert_eq!(parse_range(Some("bytes=8-"), 8), RangeOutcome::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=8-9"), 8), RangeOutcome::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=-0"), 8), RangeOutcome::Unsatisfiable);
+        assert_eq!(
+            parse_range(Some("bytes=0-0"), 0),
+            RangeOutcome::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(Some("bytes=1-2, 4-5"), 8),
+            RangeOutcome::Ignore
+        );
+        assert_eq!(parse_range(Some("bytes=abc"), 8), RangeOutcome::Ignore);
+        assert_eq!(parse_range(Some("bytes=5"), 8), RangeOutcome::Ignore);
+        assert_eq!(parse_range(Some("items=2-5"), 8), RangeOutcome::Ignore);
+        assert_eq!(parse_range(Some("bytes=7-3"), 8), RangeOutcome::Ignore);
+        assert_eq!(parse_range(Some("bytes=-"), 8), RangeOutcome::Ignore);
+    }
 }
