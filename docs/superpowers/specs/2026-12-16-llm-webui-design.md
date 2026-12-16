@@ -109,14 +109,16 @@ Build order (user spec), compile + commit after each:
   seconds), `error` (server error message → rendered in the bubble). Simpler
   parsing, and the never-hang rule falls out naturally.
 - **Endpoints:** `GET /` + `/style.css` + `/app.js`; `GET /api/chats?q=`;
-  `POST /api/chats`; `GET /api/chats/:id` (messages + attachments);
-  `PATCH /api/chats/:id` (rename); `DELETE /api/chats/:id`;
+  `POST /api/chats`; `GET /api/chats/{id}` (messages + attachments);
+  `PATCH /api/chats/{id}` (rename); `DELETE /api/chats/{id}`;
   `POST /api/uploads` (multipart → `data/attachments/<id>.<ext>`, returns
-  `{id, kind, url}` where url = `/attachments/:id`);
-  `POST /api/chats/:id/completions` (SSE; persists user msg + assistant msg);
+  `{id, kind, url}` where url = `/attachments/<id>`);
+  `POST /api/chats/{id}/completions` (SSE; persists user msg + assistant msg);
   `GET /api/settings`, `PUT /api/settings` (writes config.toml `[llm]`);
-  `GET /api/status` (server-side `{base}/v1/models` probe; key never leaves
-  the binary); `GET /attachments/:id` (serves uploaded file).
+  `GET /api/status` (server-side `{base_url}/models` probe; key never leaves
+  the binary); `GET /attachments/{id}` (serves uploaded file).
+  Route paths use axum 0.8 capture syntax `{id}` — the pre-0.8 `:id` form
+  panics at router build time, so it must not appear in any `.route(...)`.
 - **Stop button:** browser aborts fetch → axum drops the handler → reqwest
   stream drops → upstream request cancelled. Free with tokio.
 - **Timestamps:** i64 epoch millis in DB; JS renders dates (prototype already
@@ -126,6 +128,12 @@ Build order (user spec), compile + commit after each:
   `LLMWEBUI_*` (e.g. `LLMWEBUI_LLM_API_KEY`) win over the file. Bind
   host/port are file/env-only (not UI-editable). API key plaintext in
   config.toml — accepted, LAN only. Settings UI edits `[llm]` only.
+  The key is write-only over HTTP: `GET /api/settings` never returns it,
+  only `api_key_set` (bool) and `api_key_masked` (e.g. `••••1234`, empty
+  when unset). `PUT /api/settings` treats an absent/empty `api_key` as
+  "keep the current key"; a non-empty value replaces it, and
+  `api_key_clear: true` removes it. A key supplied via env override is
+  never written back to config.toml by a settings save.
 - **Upload size limit:** `DefaultBodyLimit` raised to configurable
   `max_upload_mb`, default 64.
 - **Tests:** small `tests.rs` — chat CRUD + SSE relay against a mock upstream
@@ -139,6 +147,15 @@ Build order (user spec), compile + commit after each:
 - **Abort semantics (builder check):** on client abort mid-stream, persist the
   partial assistant message with meta "Stopped" — same as the prototype.
   Never hang, never lose the partial.
+- **Attachment history (builder check):** only the latest user message's
+  attachments are sent upstream as base64 data-URL parts. Older user
+  messages keep their text plus a placeholder line
+  (`[image attachment omitted: <original_name>]` /
+  `[video attachment omitted: <original_name>]`) instead of re-sending the
+  media bytes on every turn — otherwise one video inflates every later
+  request's payload and context. Regenerate re-sends the last user
+  message, so its attachments are included again. The files stay on disk
+  and still render in the UI history; only the upstream payload is trimmed.
 - **Attachment lifecycle (builder check):** uploads are stored with
   `message_id NULL` and linked to the user message when the completions
   request persists it. Deleting a chat deletes its attachment rows and files.
