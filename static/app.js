@@ -308,8 +308,13 @@ function renderLite(text) {
       const nl = part.indexOf('\n');
       const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
       const code = nl >= 0 ? part.slice(nl + 1) : part;
+      // HTML blocks also get a Preview button: the generated page renders
+      // inline in a sandboxed iframe (see the click delegation below).
+      const preview = lang.toLowerCase() === 'html'
+        ? '<button type="button" class="previewCode">Preview</button>' : '';
       html += '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
-        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></figcaption>' +
+        '<span class="codeBtns">' + preview +
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption>' +
         '<pre><code>' + esc(code) + '</code></pre></figure>';
     } else {
       const lines = part.split('\n');
@@ -692,6 +697,22 @@ $('msgs').addEventListener('click', e => {
       cc.textContent = 'Copied';
       setTimeout(() => { cc.innerHTML = I.copy + ' Copy'; }, 1200);
     });
+    return;
+  }
+  const pv = e.target.closest('.previewCode');
+  if (pv) {
+    const fig = pv.closest('figure.code');
+    const existing = fig.querySelector('iframe.htmlPreview');
+    if (existing) { existing.remove(); pv.textContent = 'Preview'; return; }
+    // Render the model's HTML in a sandboxed iframe: scripts may run (so
+    // interactive mockups work) but without allow-same-origin the page gets
+    // an opaque origin and cannot touch this UI, its storage, or its API.
+    const frame = document.createElement('iframe');
+    frame.className = 'htmlPreview';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.srcdoc = fig.querySelector('code').textContent;
+    fig.appendChild(frame);
+    pv.textContent = 'Hide preview';
   }
 });
 
