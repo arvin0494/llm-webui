@@ -1,0 +1,468 @@
+// SQLite persistence layer: schema, chats, messages, attachments.
+// All timestamps are Unix epoch millis (i64); the frontend formats them.
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+/// Tables created once at startup; IF NOT EXISTS keeps restarts idempotent.
+/// Foreign keys cascade so deleting a chat removes its messages and attachments.
+const SCHEMA: &str = "
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL DEFAULT 'Untitled',
+  model TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  reasoning TEXT,
+  meta TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  original_name TEXT NOT NULL
+);
+";
+
+/// Current Unix time in milliseconds. The clock can never be behind the epoch
+/// in practice, so a fallback of 0 keeps this free of panics.
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Escape the LIKE wildcards so user input is matched literally.
+fn escape_like(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    for c in q.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Shared database handle. Cloning is cheap (Arc) so handlers and background
+/// work can all hold it; the mutex serializes access because a SQLite
+/// connection is not Sync.
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Serialize)]
+pub struct ChatRow {
+    pub id: i64,
+    pub title: String,
+    pub model: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize)]
+pub struct AttachmentRow {
+    pub id: i64,
+    pub kind: String,
+    pub file_path: String,
+    pub original_name: String,
+}
+
+#[derive(Serialize)]
+pub struct MessageRow {
+    pub id: i64,
+    pub chat_id: i64,
+    pub role: String,
+    pub content: String,
+    pub reasoning: Option<String>,
+    pub meta: Option<String>,
+    pub created_at: i64,
+    pub attachments: Vec<AttachmentRow>,
+}
+
+#[derive(Serialize)]
+pub struct ChatDetail {
+    #[serde(flatten)]
+    pub chat: ChatRow,
+    pub messages: Vec<MessageRow>,
+}
+
+impl Db {
+    /// Open (or create) the database at `path`, creating parent dirs first.
+    pub fn open(path: &Path) -> rusqlite::Result<Db> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Db { conn: Arc::new(Mutex::new(conn)) })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        // Poisoning only happens if another thread panicked while holding the
+        // lock; there is nothing useful to recover, so this is the sanctioned expect.
+        self.conn.lock().expect("db mutex poisoned")
+    }
+
+    /// Sidebar list: matches chat title OR any message content (case-insensitive
+    /// LIKE). Empty q matches everything. Newest activity first.
+    pub fn list_chats(&self, q: &str) -> rusqlite::Result<Vec<ChatRow>> {
+        let conn = self.lock();
+        let pattern = format!("%{}%", escape_like(q));
+        let mut stmt = conn.prepare(
+            "SELECT id, title, model, created_at, updated_at FROM chats
+             WHERE title LIKE :q ESCAPE '\\'
+                OR id IN (SELECT chat_id FROM messages WHERE content LIKE :q ESCAPE '\\')
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(&[(":q", &pattern)], |r| {
+            Ok(ChatRow {
+                id: r.get("id")?,
+                title: r.get("title")?,
+                model: r.get("model")?,
+                created_at: r.get("created_at")?,
+                updated_at: r.get("updated_at")?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// New chat titled "Untitled" until the first user message renames it.
+    pub fn create_chat(&self, model: &str) -> rusqlite::Result<ChatRow> {
+        let conn = self.lock();
+        let now = now_millis();
+        conn.execute(
+            "INSERT INTO chats (title, model, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?2)",
+            params![model, now],
+        )?;
+        Ok(ChatRow {
+            id: conn.last_insert_rowid(),
+            title: "Untitled".to_string(),
+            model: model.to_string(),
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// Full chat with all messages (each carrying its attachments), or None.
+    pub fn get_chat(&self, id: i64) -> rusqlite::Result<Option<ChatDetail>> {
+        let conn = self.lock();
+        let chat = conn
+            .query_row(
+                "SELECT id, title, model, created_at, updated_at FROM chats WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ChatRow {
+                        id: r.get("id")?,
+                        title: r.get("title")?,
+                        model: r.get("model")?,
+                        created_at: r.get("created_at")?,
+                        updated_at: r.get("updated_at")?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(chat) = chat else { return Ok(None) };
+        let messages = messages_with_attachments(&conn, id)?;
+        Ok(Some(ChatDetail { chat, messages }))
+    }
+
+    /// Rename a chat; false when the id does not exist.
+    pub fn rename_chat(&self, id: i64, title: &str) -> rusqlite::Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE chats SET title = ?1 WHERE id = ?2",
+            params![title, id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Remember which model a chat last used (the header model input sends it).
+    pub fn set_chat_model(&self, id: i64, model: &str) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute("UPDATE chats SET model = ?1 WHERE id = ?2", params![model, id])?;
+        Ok(())
+    }
+
+    /// Bump updated_at so the chat floats to the top of the sidebar.
+    pub fn touch_chat(&self, id: i64) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute("UPDATE chats SET updated_at = ?1 WHERE id = ?2", params![now_millis(), id])?;
+        Ok(())
+    }
+
+    /// Delete a chat; cascade removes its messages and attachment rows.
+    /// Returns whether a chat row actually existed.
+    pub fn delete_chat(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute("DELETE FROM chats WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// Append a message; reasoning/meta stay NULL unless provided.
+    pub fn add_message(
+        &self,
+        chat_id: i64,
+        role: &str,
+        content: &str,
+        reasoning: Option<&str>,
+        meta: Option<&str>,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO messages (chat_id, role, content, reasoning, meta, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![chat_id, role, content, reasoning, meta, now_millis()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Messages of one chat in insertion order, each with its attachments.
+    pub fn list_messages(&self, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
+        let conn = self.lock();
+        messages_with_attachments(&conn, chat_id)
+    }
+
+    /// Record an uploaded file. message_id is NULL until the message that uses
+    /// it is persisted (uploads happen before sending).
+    pub fn add_attachment(
+        &self,
+        message_id: Option<i64>,
+        kind: &str,
+        file_path: &str,
+        original_name: &str,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO attachments (message_id, kind, file_path, original_name)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![message_id, kind, file_path, original_name],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Attach previously-unlinked uploads to a message. Already-linked rows are
+    /// left alone so a second call cannot steal them.
+    pub fn link_attachments(&self, ids: &[i64], message_id: i64) -> rusqlite::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock();
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql = format!(
+            "UPDATE attachments SET message_id = ?1 WHERE message_id IS NULL AND id IN ({placeholders})"
+        );
+        conn.execute(
+            &sql,
+            rusqlite::params_from_iter(std::iter::once(message_id).chain(ids.iter().copied())),
+        )?;
+        Ok(())
+    }
+
+    /// One attachment by id, or None.
+    pub fn get_attachment(&self, id: i64) -> rusqlite::Result<Option<AttachmentRow>> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, kind, file_path, original_name FROM attachments WHERE id = ?1",
+            params![id],
+            |r| attachment_from_row(r),
+        )
+        .optional()
+    }
+
+    /// All attachment rows of a chat (via its messages) — collected BEFORE the
+    /// chat is deleted so callers can remove the files from disk.
+    pub fn delete_attachments_of_chat(&self, chat_id: i64) -> rusqlite::Result<Vec<AttachmentRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.kind, a.file_path, a.original_name
+             FROM attachments a JOIN messages m ON m.id = a.message_id
+             WHERE m.chat_id = ?1 ORDER BY a.id ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| attachment_from_row(r))?;
+        rows.collect()
+    }
+
+    /// Current title of a chat, or None — used to decide auto-naming.
+    pub fn get_chat_title(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        let conn = self.lock();
+        conn.query_row("SELECT title FROM chats WHERE id = ?1", params![id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+    }
+}
+
+fn attachment_from_row(r: &rusqlite::Row) -> rusqlite::Result<AttachmentRow> {
+    Ok(AttachmentRow {
+        id: r.get("id")?,
+        kind: r.get("kind")?,
+        file_path: r.get("file_path")?,
+        original_name: r.get("original_name")?,
+    })
+}
+
+/// Messages plus their attachments in two queries (avoids a row-multiplying
+/// join), grouped back together in insertion order.
+fn messages_with_attachments(conn: &Connection, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, chat_id, role, content, reasoning, meta, created_at
+         FROM messages WHERE chat_id = ?1 ORDER BY id ASC",
+    )?;
+    let mut messages: Vec<MessageRow> = stmt
+        .query_map(params![chat_id], |r| {
+            Ok(MessageRow {
+                id: r.get("id")?,
+                chat_id: r.get("chat_id")?,
+                role: r.get("role")?,
+                content: r.get("content")?,
+                reasoning: r.get("reasoning")?,
+                meta: r.get("meta")?,
+                created_at: r.get("created_at")?,
+                attachments: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut astmt = conn.prepare(
+        "SELECT a.id, a.kind, a.file_path, a.original_name, a.message_id
+         FROM attachments a JOIN messages m ON m.id = a.message_id
+         WHERE m.chat_id = ?1 ORDER BY a.id ASC",
+    )?;
+    let atts = astmt
+        .query_map(params![chat_id], |r| {
+            Ok((
+                r.get::<_, i64>("message_id")?,
+                attachment_from_row(r)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (msg_id, att) in atts {
+        if let Some(m) = messages.iter_mut().find(|m| m.id == msg_id) {
+            m.attachments.push(att);
+        }
+    }
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Fresh database in a unique temp dir per test; stale dirs are removed first.
+    fn temp_db(name: &str) -> Db {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("llmwebui-test-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Db::open(&dir.join("app.db")).expect("open temp test db")
+    }
+
+    #[test]
+    fn create_and_list_chats() {
+        let db = temp_db("create_list");
+        let chat = db.create_chat("m").expect("create");
+        assert_eq!(chat.title, "Untitled");
+        let list = db.list_chats("").expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, chat.id);
+    }
+
+    #[test]
+    fn search_chats_matches_message_content() {
+        let db = temp_db("search");
+        let chat = db.create_chat("m").expect("create");
+        db.add_message(chat.id, "user", "kumusta world", None, None).expect("msg");
+        assert_eq!(db.list_chats("kumusta").expect("q").len(), 1);
+        // SQLite LIKE is case-insensitive for ASCII, so a different case still matches.
+        assert_eq!(db.list_chats("KUMUSTA").expect("q").len(), 1);
+        assert!(db.list_chats("zzz-none").expect("q").is_empty());
+    }
+
+    #[test]
+    fn rename_and_delete_chat() {
+        let db = temp_db("rename_delete");
+        let chat = db.create_chat("m").expect("create");
+        assert!(db.rename_chat(chat.id, "bago").expect("rename"));
+        assert_eq!(db.get_chat_title(chat.id).expect("title").as_deref(), Some("bago"));
+        assert!(db.delete_chat(chat.id).expect("delete"));
+        assert!(db.get_chat(chat.id).expect("get").is_none());
+        assert!(db.list_chats("").expect("list").is_empty());
+        // Deleting an already-gone chat reports false instead of failing.
+        assert!(!db.delete_chat(chat.id).expect("delete again"));
+    }
+
+    #[test]
+    fn messages_ordered_with_attachments() {
+        let db = temp_db("messages");
+        let chat = db.create_chat("m").expect("create");
+        let m1 = db.add_message(chat.id, "user", "isa", None, None).expect("m1");
+        let m2 = db.add_message(chat.id, "assistant", "dalawa", Some("isip"), Some("~1 tok/s")).expect("m2");
+        let msgs = db.list_messages(chat.id).expect("list");
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].id, m1);
+        assert_eq!(msgs[1].id, m2);
+        assert_eq!(msgs[1].reasoning.as_deref(), Some("isip"));
+        assert_eq!(msgs[1].meta.as_deref(), Some("~1 tok/s"));
+        db.add_attachment(Some(m2), "image", "/tmp/x.png", "x.png").expect("att");
+        let msgs2 = db.list_messages(chat.id).expect("list2");
+        assert_eq!(msgs2[1].attachments.len(), 1);
+        assert_eq!(msgs2[1].attachments[0].kind, "image");
+        assert_eq!(msgs2[1].attachments[0].original_name, "x.png");
+    }
+
+    #[test]
+    fn link_attachments_sets_message() {
+        let db = temp_db("link");
+        let chat = db.create_chat("m").expect("create");
+        let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
+        let a1 = db.add_attachment(None, "image", "/tmp/a.png", "a.png").expect("a1");
+        let a2 = db.add_attachment(None, "video", "/tmp/b.mp4", "b.mp4").expect("a2");
+        // Unlinked rows are not visible under any message yet.
+        assert!(db.list_messages(chat.id).expect("list")[0].attachments.is_empty());
+        db.link_attachments(&[a1, a2], msg).expect("link");
+        let msgs = db.list_messages(chat.id).expect("list");
+        let names: Vec<&str> = msgs[0].attachments.iter().map(|a| a.original_name.as_str()).collect();
+        assert_eq!(names, vec!["a.png", "b.mp4"]);
+        // Relinking to another message must not move already-linked rows.
+        let other = db.add_message(chat.id, "user", "ulit", None, None).expect("other");
+        db.link_attachments(&[a1], other).expect("relink");
+        let msgs2 = db.list_messages(chat.id).expect("list2");
+        assert_eq!(msgs2[0].attachments.len(), 2);
+        assert_eq!(msgs2[1].attachments.len(), 0);
+    }
+
+    #[test]
+    fn delete_attachments_of_chat_returns_rows() {
+        let db = temp_db("del_atts");
+        let chat = db.create_chat("m").expect("create");
+        let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
+        db.add_attachment(Some(msg), "image", "/tmp/a.png", "a.png").expect("a1");
+        db.add_attachment(Some(msg), "video", "/tmp/b.mp4", "b.mp4").expect("a2");
+        // A second chat keeps its own attachment untouched.
+        let other = db.create_chat("m2").expect("chat2");
+        let omsg = db.add_message(other.id, "user", "yo", None, None).expect("omsg");
+        db.add_attachment(Some(omsg), "image", "/tmp/c.png", "c.png").expect("a3");
+        let rows = db.delete_attachments_of_chat(chat.id).expect("rows");
+        assert_eq!(rows.len(), 2);
+        let other_msgs = db.list_messages(other.id).expect("other");
+        assert_eq!(other_msgs[0].attachments.len(), 1);
+    }
+}

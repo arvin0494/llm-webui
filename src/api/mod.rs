@@ -1,0 +1,2 @@
+// API route modules, one file per resource area.
+pub mod chats;

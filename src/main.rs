@@ -1,19 +1,24 @@
-// Entry point: serves the embedded placeholder page until step 4 replaces it.
-use axum::{routing::get, Router};
-
-// The page is compiled into the binary so the app ships as a single file.
-const INDEX: &str = include_str!("../static/index.html");
-
-/// Placeholder handler: returns the embedded page. It cannot fail, so there is no error path yet.
-async fn index() -> &'static str {
-    INDEX
-}
+// Entry point: open the database, build the router, serve on 0.0.0.0:7777.
+// Config file and env overrides land in step 3; these are the MVP defaults.
+use llm_webui::{db, server};
 
 #[tokio::main]
 async fn main() {
-    let app = Router::new().route("/", get(index));
+    // Data directory for the SQLite file (and later uploaded attachments).
+    if let Err(e) = std::fs::create_dir_all("data") {
+        eprintln!("failed to create data dir: {e}");
+        std::process::exit(1);
+    }
+    let db = match db::Db::open(std::path::Path::new("data/app.db")) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("failed to open database: {e}");
+            std::process::exit(1);
+        }
+    };
 
-    // Bind the LAN address from the spec; startup failures print a message and exit (no unwrap).
+    let app = server::build_router(server::AppState { db });
+
     let listener = match tokio::net::TcpListener::bind("0.0.0.0:7777").await {
         Ok(l) => l,
         Err(e) => {
@@ -22,8 +27,6 @@ async fn main() {
         }
     };
     println!("llm-webui listening on http://0.0.0.0:7777");
-
-    // Serve until the runtime shuts down; exit with a message on error.
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
