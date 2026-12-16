@@ -299,6 +299,38 @@ impl Db {
         rows.collect()
     }
 
+    /// Point an attachment row at its on-disk path. The row is inserted
+    /// first so the new id can name the file; this fills the path in.
+    pub fn set_attachment_path(&self, id: i64, file_path: &str) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE attachments SET file_path = ?2 WHERE id = ?1",
+            params![id, file_path],
+        )?;
+        Ok(())
+    }
+
+    /// Rows for the given ids that still exist AND are unlinked (message_id
+    /// IS NULL), ordered by id. Callers compare the count against the
+    /// requested ids to spot missing, already-linked, or unknown rows.
+    pub fn unlinked_attachments(&self, ids: &[i64]) -> rusqlite::Result<Vec<AttachmentRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock();
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql = format!(
+            "SELECT id, kind, file_path, original_name FROM attachments
+             WHERE message_id IS NULL AND id IN ({placeholders}) ORDER BY id ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(ids.iter().copied()),
+            attachment_from_row,
+        )?;
+        rows.collect()
+    }
+
     /// Current title of a chat, or None — used to decide auto-naming.
     /// Delete every message after the last user message (regenerate
     /// support). Attachments of deleted messages cascade away. Returns how

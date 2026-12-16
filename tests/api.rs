@@ -473,3 +473,299 @@ async fn stop_button_persists_partial() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+// --- task 5: uploads + data URL parts --------------------------------------
+
+/// Minimal PNG magic bytes; contents are irrelevant to the proxy.
+const PNG_BYTES: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// POST a multipart upload to /api/uploads and return the raw response.
+async fn upload_file(
+    client: &reqwest::Client,
+    app_url: &str,
+    bytes: Vec<u8>,
+    mime: &str,
+    name: &str,
+) -> reqwest::Response {
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(name.to_string())
+        .mime_str(mime)
+        .expect("mime str");
+    let form = reqwest::multipart::Form::new().part("file", part);
+    client
+        .post(format!("{app_url}/api/uploads"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("upload send")
+}
+
+#[tokio::test]
+async fn upload_image_returns_kind_and_url() {
+    let dir = temp_dir("up-img");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let resp = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png").await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["kind"], "image");
+    assert_eq!(body["url"], "/attachments/1");
+    let id = body["id"].as_i64().expect("id");
+    assert!(
+        dir.join("data/attachments").join(format!("{id}.png")).exists(),
+        "file written under data/attachments/"
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn upload_video_by_content_type() {
+    let dir = temp_dir("up-vid");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Opaque extension on purpose: the content type must win over the map.
+    let resp = upload_file(&client, &app_url, vec![0u8; 16], "video/mp4", "clip.dat").await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["kind"], "video");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn upload_unknown_type_rejected() {
+    let dir = temp_dir("up-bad");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let resp = upload_file(
+        &client,
+        &app_url,
+        vec![1, 2, 3],
+        "application/x-nonsense",
+        "x.xyz",
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 400);
+    let body: Value = resp.json().await.expect("json");
+    assert!(body["error"].as_str().expect("err").contains("unsupported file type"));
+    handle.abort();
+}
+
+#[tokio::test]
+async fn older_attachments_not_resent() {
+    let dir = temp_dir("up-old");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let up: Value = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json()
+        .await
+        .expect("upload json");
+    let aid = up["id"].as_i64().expect("aid");
+
+    // First turn carries the image; second turn is plain text.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "first", "attachment_ids": [aid] }))
+        .send()
+        .await
+        .expect("send 1");
+    let _ = resp.text().await.expect("body 1");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "second" }))
+        .send()
+        .await
+        .expect("send 2");
+    let _ = resp.text().await.expect("body 2");
+
+    let bodies = cap.lock().expect("cap");
+    assert_eq!(bodies.len(), 2);
+    let second = &bodies[1];
+    assert!(
+        !second.contains("data:image"),
+        "older media bytes must not be re-sent upstream"
+    );
+    assert!(
+        second.contains("[image attachment omitted:"),
+        "placeholder line expected, got {second}"
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn completions_sends_image_data_url_part() {
+    let dir = temp_dir("up-part");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let up: Value = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json()
+        .await
+        .expect("upload json");
+    let aid = up["id"].as_i64().expect("aid");
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "what is this", "attachment_ids": [aid] }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let sent: Value = serde_json::from_str(&bodies[0]).expect("sent json");
+    let messages = sent["messages"].as_array().expect("messages");
+    let last_user = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .expect("user message");
+    let parts = last_user["content"].as_array().expect("parts array");
+    let img = parts
+        .iter()
+        .find(|p| p["type"] == "image_url")
+        .expect("image_url part");
+    let url = img["image_url"]["url"].as_str().expect("url");
+    assert!(
+        url.starts_with("data:image/png;base64,"),
+        "got {url}"
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn video_rejected_by_server_shows_error_event() {
+    let dir = temp_dir("up-viderr");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Error {
+        status: 400,
+        body: "video not supported".into(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let up: Value = upload_file(&client, &app_url, vec![0u8; 16], "video/mp4", "clip.mp4")
+        .await
+        .json()
+        .await
+        .expect("upload json");
+    let aid = up["id"].as_i64().expect("aid");
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look", "attachment_ids": [aid] }))
+        .send()
+        .await
+        .expect("send");
+    let body = resp.text().await.expect("body");
+    let events = parse_sse(&body);
+    let errs: Vec<&(String, String)> = events.iter().filter(|(e, _)| e == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    let msg: Value = serde_json::from_str(&errs[0].1).expect("err json");
+    assert!(msg["message"].as_str().expect("m").contains("video not supported"));
+
+    // Server still alive and no assistant row was persisted.
+    let status = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .status();
+    assert_eq!(status.as_u16(), 200);
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    let msgs = detail["messages"].as_array().expect("messages");
+    assert!(msgs.iter().all(|m| m["role"] == "user"), "no assistant row");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn oversized_upload_rejected() {
+    let dir = temp_dir("up-big");
+    let mut cfg = temp_config(&dir);
+    cfg.max_upload_mb = 0; // test knob: reject every upload
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let resp = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png").await;
+    assert_eq!(resp.status().as_u16(), 413);
+    // The server itself must still be healthy afterwards.
+    let status = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .status();
+    assert_eq!(status.as_u16(), 200);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn delete_chat_removes_files() {
+    let dir = temp_dir("up-del");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let up: Value = upload_file(&client, &app_url, PNG_BYTES.to_vec(), "image/png", "pic.png")
+        .await
+        .json()
+        .await
+        .expect("upload json");
+    let aid = up["id"].as_i64().expect("aid");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look", "attachment_ids": [aid] }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let path = dir.join("data/attachments").join(format!("{aid}.png"));
+    assert!(path.exists(), "file on disk before delete");
+
+    let status = client
+        .delete(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("delete")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+    assert!(!path.exists(), "attachment file removed with the chat");
+    handle.abort();
+}

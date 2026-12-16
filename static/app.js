@@ -10,8 +10,13 @@ const $ = id => document.getElementById(id);
 async function api(method, path, body) {
   const opt = { method, headers: {} };
   if (body !== undefined) {
-    opt.headers['Content-Type'] = 'application/json';
-    opt.body = JSON.stringify(body);
+    if (body instanceof FormData) {
+      // Multipart upload: let the browser set the boundary header itself.
+      opt.body = body;
+    } else {
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(body);
+    }
   }
   const res = await fetch(path, opt);
   if (!res.ok) {
@@ -270,8 +275,11 @@ function addRegen(row) {
 function renderMessages(msgs) {
   const box = $('msgs'); box.innerHTML = '';
   for (const m of msgs) {
-    // Attachment media (image/video rows) arrives with task 5's upload API.
     const row = addMsg(m.role, m.content || '');
+    // Saved attachments render from their server-served URLs.
+    for (const a of (m.attachments || [])) {
+      addMedia(row, a.kind, '/attachments/' + a.id);
+    }
     if (m.reasoning && m.role === 'assistant') {
       const th = document.createElement('details'); th.className = 'think';
       th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
@@ -321,21 +329,48 @@ $('deleteAll').onclick = async () => {
   closeSettings();
 };
 
-// --- attachments (preview is client-side for now; uploads land in task 5) ----
+// --- attachments: upload on pick, keep staged until the next send ----------
+let staged = []; // [{ id, kind, url, name }]
 $('attach').onclick = () => $('file').click();
-$('file').onchange = () => {
-  const f = $('file').files[0]; if (!f) return;
-  const r = new FileReader();
-  r.onload = () => {
-    const isVideo = f.type.startsWith('video/');
-    $('previewImg').hidden = isVideo;
-    if (!isVideo) $('previewImg').src = r.result;
-    $('previewName').textContent = f.name;
-    $('preview').hidden = false;
-  };
-  r.readAsDataURL(f);
+$('file').onchange = async () => {
+  const files = [...$('file').files];
+  $('file').value = '';
+  for (const f of files) {
+    const form = new FormData();
+    form.append('file', f);
+    try {
+      const up = await api('POST', '/api/uploads', form);
+      staged.push({ id: up.id, kind: up.kind, url: up.url, name: f.name });
+    } catch (e) {
+      alert('Upload failed: ' + e.message);
+    }
+  }
+  renderPreview();
 };
-$('clearImg').onclick = () => { $('file').value = ''; $('preview').hidden = true; };
+$('clearImg').onclick = () => { staged = []; renderPreview(); };
+
+function renderPreview() {
+  const box = $('previewItems');
+  box.innerHTML = '';
+  for (const s of staged) {
+    const media = document.createElement(s.kind === 'video' ? 'video' : 'img');
+    media.src = s.url;
+    if (s.kind === 'video') { media.muted = true; media.playsInline = true; }
+    const nm = document.createElement('span');
+    nm.textContent = s.name;
+    box.append(media, nm);
+  }
+  $('preview').hidden = staged.length === 0;
+}
+
+/// Append image/video media to a message body (staged picks or saved rows).
+function addMedia(row, kind, url) {
+  const media = document.createElement(kind === 'video' ? 'video' : 'img');
+  media.className = 'att';
+  media.src = url;
+  if (kind === 'video') media.controls = true;
+  row.querySelector('.msgBody').appendChild(media);
+}
 
 // --- composer ------------------------------------------------------------------
 function autosize() {
@@ -363,7 +398,8 @@ function setStreaming(on) {
 async function send() {
   if (aborter) return;
   const text = $('input').value.trim();
-  if (!text) return; // task 5: attachment-only sends arrive with the upload API
+  const ids = staged.map(s => s.id);
+  if (!text && ids.length === 0) return; // nothing to send
   if (!$('model').value.trim()) {
     alert('Set a model in the header first — the LLM server needs one.');
     return;
@@ -377,9 +413,10 @@ async function send() {
     } catch (e) { alert('Could not create chat: ' + e.message); return; }
   }
   $('input').value = ''; autosize();
-  addMsg('user', text);
+  const row = addMsg('user', text);
+  for (const s of staged) addMedia(row, s.kind, s.url);
   currentChat.messages.push({ role: 'user', content: text });
-  await streamCompletion(text, false);
+  await streamCompletion(text, false, ids);
   await refreshList(); // the title may have been auto-set server-side
 }
 
@@ -402,7 +439,7 @@ function pushAssistant(content, reasoning, meta) {
   currentChat.messages.push({ role: 'assistant', content, reasoning: reasoning || null, meta: meta || null });
 }
 
-async function streamCompletion(userText, regenerate) {
+async function streamCompletion(userText, regenerate, attachmentIds) {
   const row = addMsg('assistant', '');
   const body = row.querySelector('.msgBody');
   const think = document.createElement('details'); think.className = 'think'; think.open = true;
@@ -419,7 +456,7 @@ async function streamCompletion(userText, regenerate) {
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate }),
+      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, attachment_ids: attachmentIds || [] }),
       signal: aborter.signal,
     });
     if (!res.ok) {
@@ -428,6 +465,8 @@ async function streamCompletion(userText, regenerate) {
       try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
       throw new Error(msg);
     }
+    // The send started: drop the staged ids (the server linked them now).
+    if (!regenerate) { staged = []; renderPreview(); }
     // SSE loop: buffer-split on \n, track the event name, dispatch on data:.
     // Malformed JSON lines are skipped — one weird server line never kills
     // the stream, and nothing here throws unhandled.

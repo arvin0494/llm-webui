@@ -68,9 +68,13 @@ pub async fn delete_chat(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
-    // File cleanup for attachments is wired in step 5 (uploads); the cascade
-    // already removes the database rows.
+    // Collect attachment rows BEFORE the cascade deletes them, then remove
+    // the files from disk. Missing files are ignored (best effort).
+    let files = state.db.delete_attachments_of_chat(id)?;
     if state.db.delete_chat(id)? {
+        for f in files {
+            let _ = std::fs::remove_file(&f.file_path);
+        }
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(AppError::NotFound(format!("chat {id} not found")))

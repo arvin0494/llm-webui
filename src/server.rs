@@ -2,13 +2,14 @@
 use std::sync::{Arc, Mutex};
 
 use axum::{
+    extract::DefaultBodyLimit,
     http::header,
     response::IntoResponse,
     routing::{get, post},
     Router,
 };
 
-use crate::api::{chats, completions};
+use crate::api::{chats, completions, uploads};
 use crate::config::AppConfig;
 use crate::db::Db;
 
@@ -53,6 +54,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/chats/{id}/completions",
             post(completions::completions),
         )
+        .route("/api/uploads", post(uploads::upload))
+        .route("/attachments/{id}", get(uploads::get_attachment))
+        // Uploads are bounded by the configured cap; 0 rejects every upload
+        // (test knob). Read once at router build, lock dropped immediately.
+        .layer(DefaultBodyLimit::max({
+            // Startup-only read: a poisoned mutex still holds a sane config,
+            // so recover the inner value instead of panicking in build.
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            (cfg.max_upload_mb * 1024 * 1024) as usize
+        }))
         .with_state(state)
 }
 

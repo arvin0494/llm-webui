@@ -117,7 +117,8 @@ details.think .t { padding:0 12px 10px; color:var(--muted); font-size:13.5px; wh
 #composerWrap { width:100%; padding:10px 16px 14px; }
 #composerInner { max-width:46rem; margin:0 auto; }
 #preview { display:flex; align-items:center; gap:9px; margin-bottom:8px; font-size:12.5px; color:var(--muted); }
-#preview img { height:42px; border-radius:8px; border:1px solid var(--line); }
+#previewItems { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+#preview img, #preview video { height:42px; border-radius:8px; border:1px solid var(--line); }
 #composer { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:10px 10px 8px 14px; display:flex; flex-direction:column; gap:8px; transition:border-color .15s, box-shadow .15s; }
 #composer:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 #input { background:transparent; border:0; outline:none; resize:none; color:var(--text); font-family:inherit; font-size:14.5px; line-height:1.55; min-height:24px; max-height:35vh; padding:2px 0; }

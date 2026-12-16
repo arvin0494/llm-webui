@@ -145,7 +145,9 @@ pub async fn spawn_app(config: llm_webui::config::AppConfig) -> (String, tokio::
 pub fn temp_config(dir: &std::path::Path) -> llm_webui::config::AppConfig {
     llm_webui::config::AppConfig {
         db_path: dir.join("app.db"),
-        data_dir: dir.to_path_buf(),
+        // Mirrors the production layout (default data_dir is "data") so
+        // attachment-path assertions in tests match what the README claims.
+        data_dir: dir.join("data"),
         config_path: dir.join("config.toml"),
         ..llm_webui::config::AppConfig::default()
     }

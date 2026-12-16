@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use base64::Engine;
 use axum::{
     extract::{Path, State},
     response::{sse::{Event, Sse}, IntoResponse, Response},
@@ -17,11 +18,12 @@ use futures::{stream::unfold, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::api::uploads::mime_for_ext;
 use crate::db::Db;
 use crate::error::AppError;
 use crate::server::AppState;
 
-/// One send request. Task 5 adds `attachment_ids`.
+/// One send request.
 #[derive(Deserialize)]
 pub struct ChatRequest {
     #[serde(default)]
@@ -30,6 +32,16 @@ pub struct ChatRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub regenerate: Option<bool>,
+    /// Ids of previously uploaded attachments to attach to this turn.
+    #[serde(default)]
+    pub attachment_ids: Vec<i64>,
+}
+
+/// One placeholder line standing in for an older turn's media: the bytes are
+/// never re-sent upstream, or every later turn would re-upload them and eat
+/// context.
+fn omitted_line(kind: &str, name: &str) -> String {
+    format!("[{kind} attachment omitted: {name}]")
 }
 
 /// What the relay has accumulated so far; shared with the stop guard.
@@ -307,8 +319,24 @@ pub async fn completions(
         .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
 
     let regenerate = body.regenerate.unwrap_or(false);
-    if !regenerate && body.text.trim().is_empty() {
+    // Attachment-only turns are legal; a bare empty message is not.
+    if !regenerate && body.text.trim().is_empty() && body.attachment_ids.is_empty() {
         return Err(AppError::BadRequest("message text is empty".into()));
+    }
+
+    // Validate the staged uploads: every id must exist and be unlinked.
+    // Regenerate ignores them — it re-uses the last user message's rows.
+    let mut attach_rows = Vec::new();
+    if !regenerate && !body.attachment_ids.is_empty() {
+        let mut ids = body.attachment_ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        attach_rows = state.db.unlinked_attachments(&ids)?;
+        if attach_rows.len() != ids.len() {
+            return Err(AppError::BadRequest(
+                "attachment ids must exist and not be already used".into(),
+            ));
+        }
     }
 
     // Model resolution: the request overrides the chat's stored model.
@@ -331,10 +359,28 @@ pub async fn completions(
         // and generation restarts from it.
         state.db.truncate_after_last_user(id)?;
     } else {
-        state.db.add_message(id, "user", &body.text, None, None)?;
+        let user_msg = state.db.add_message(id, "user", &body.text, None, None)?;
+        if !attach_rows.is_empty() {
+            let ids: Vec<i64> = attach_rows.iter().map(|a| a.id).collect();
+            state.db.link_attachments(&ids, user_msg)?;
+        }
         if detail.chat.title == "Untitled" {
-            // Auto-title from the first message: first 60 characters.
-            let title: String = body.text.trim().chars().take(60).collect();
+            // Auto-title from the first message: first 60 characters, or a
+            // kind name when the first message was attachment-only.
+            let title = if body.text.trim().is_empty() {
+                let kind = attach_rows
+                    .first()
+                    .map(|a| a.kind.as_str())
+                    .unwrap_or("file");
+                let mut it = kind.chars();
+                let head: String = it
+                    .next()
+                    .map(|c| c.to_uppercase().collect())
+                    .unwrap_or_default();
+                format!("{head}{} attachment", it.as_str())
+            } else {
+                body.text.trim().chars().take(60).collect()
+            };
             state.db.rename_chat(id, &title)?;
         }
     }
@@ -355,15 +401,67 @@ pub async fn completions(
         )
     };
 
-    // --- Upstream history: one plain-text message per turn. Task 5 turns
-    // the latest user message's attachments into media parts. ---
-    let messages: Vec<Value> = state
-        .db
-        .list_messages(id)?
-        .iter()
-        .filter(|m| m.role == "user" || m.role == "assistant")
-        .map(|m| json!({ "role": m.role, "content": m.content }))
-        .collect();
+    // --- Upstream history. Only the latest user message's attachments become
+    // media parts; older ones degrade to placeholder lines. ---
+    let all = state.db.list_messages(id)?;
+    let last_user = all.iter().rposition(|m| m.role == "user");
+    let mut messages: Vec<Value> = Vec::new();
+    for (idx, m) in all.iter().enumerate() {
+        if m.role != "user" && m.role != "assistant" {
+            continue;
+        }
+        if m.role == "user" && !m.attachments.is_empty() {
+            if Some(idx) == last_user {
+                let mut parts: Vec<Value> = Vec::new();
+                if !m.content.trim().is_empty() {
+                    parts.push(json!({ "type": "text", "text": m.content }));
+                }
+                for a in &m.attachments {
+                    let ext = std::path::Path::new(&a.file_path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("");
+                    match std::fs::read(&a.file_path) {
+                        Ok(bytes) => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                            let url = format!("data:{};base64,{b64}", mime_for_ext(ext));
+                            if a.kind == "video" {
+                                parts.push(json!({
+                                    "type": "video_url",
+                                    "video_url": { "url": url },
+                                }));
+                            } else {
+                                parts.push(json!({
+                                    "type": "image_url",
+                                    "image_url": { "url": url },
+                                }));
+                            }
+                        }
+                        Err(e) => {
+                            // File gone from disk: degrade to a placeholder.
+                            tracing::warn!("attachment {} unreadable: {e}", a.id);
+                            parts.push(json!({
+                                "type": "text",
+                                "text": omitted_line(&a.kind, &a.original_name),
+                            }));
+                        }
+                    }
+                }
+                messages.push(json!({ "role": m.role, "content": parts }));
+            } else {
+                let mut text = m.content.clone();
+                for a in &m.attachments {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&omitted_line(&a.kind, &a.original_name));
+                }
+                messages.push(json!({ "role": m.role, "content": text }));
+            }
+        } else {
+            messages.push(json!({ "role": m.role, "content": m.content }));
+        }
+    }
     if messages.is_empty() {
         return Err(AppError::BadRequest("nothing to generate from".into()));
     }

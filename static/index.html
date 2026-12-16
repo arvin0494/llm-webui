@@ -48,12 +48,12 @@
 
   <div id="composerWrap">
     <div id="composerInner">
-      <div id="preview" hidden><img id="previewImg" alt=""><span id="previewName"></span><button id="clearImg" class="iconBtn" title="Remove attachment" aria-label="Remove attachment"></button></div>
+      <div id="preview" hidden><span id="previewItems"></span><button id="clearImg" class="iconBtn" title="Remove attachment" aria-label="Remove attachment"></button></div>
       <div id="composer">
         <textarea id="input" rows="1" placeholder="Message llm-webui…  (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
         <div class="cRow">
           <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
-          <input type="file" id="file" accept="image/*,video/*" hidden>
+          <input type="file" id="file" accept="image/*,video/*" multiple hidden>
           <div class="spacer"></div>
           <button id="send" class="sendBtn" title="Send" aria-label="Send"></button>
           <button id="stop" class="sendBtn" title="Stop" aria-label="Stop" hidden></button>

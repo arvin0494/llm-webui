@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# HTTP server, extractors, and SSE support for the chat API.
-axum = { version = "0.8", features = ["json"] }
+# HTTP server, extractors, and SSE support for the chat API; multipart parses
+# upload bodies inside axum (multer-backed), so no extra upload crate is needed.
+axum = { version = "0.8", features = ["json", "multipart"] }
 # SQLite compiled into the binary — no system package needed.
 rusqlite = { version = "0.44", features = ["bundled"] }
 # Serialize rows and request/response DTOs to JSON.
@@ -20,7 +21,14 @@ reqwest = { version = "0.13", features = ["json", "stream"] }
 toml = "0.8"
 # Stream adapter that turns reqwest byte chunks into our SSE events.
 futures = "0.3"
+# Base64 for attachment data URLs (data:<mime>;base64,...) sent upstream.
+base64 = "0.22"
 # Structured request/error logging.
 tracing = "0.1"
 # Log subscriber with RUST_LOG-style filtering; axum's standard companion.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+# Tests build multipart upload bodies with reqwest::multipart; the feature is
+# requested only for the test target so the shipped binary stays lean.
+reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }

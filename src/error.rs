@@ -11,6 +11,8 @@ pub enum AppError {
     NotFound(String),
     /// Client sent something invalid (bad JSON body, unsupported content).
     BadRequest(String),
+    /// Request body exceeded the configured upload cap.
+    TooLarge(String),
     /// The upstream LLM server failed or could not be reached.
     Upstream(String),
     /// Anything else — database errors land here.
@@ -22,6 +24,7 @@ impl AppError {
         match self {
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::TooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m.clone()),
             AppError::Upstream(m) => (StatusCode::BAD_GATEWAY, m.clone()),
             AppError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m.clone()),
         }
