@@ -118,13 +118,8 @@ async function probeStatus() {
   try {
     const st = await api('GET', '/api/status');
     const models = st.models || [];
-    const list = $('modelList');
-    list.innerHTML = '';
-    for (const m of models) {
-      const o = document.createElement('option');
-      o.value = m;
-      list.appendChild(o);
-    }
+    modelOptions = models;
+    if (!$('modelMenu').hidden) renderModelMenu();
     const cur = $('model').value.trim();
     if (st.ok && models.length && (!cur || !models.includes(cur))) {
       $('model').value = models[0];
@@ -464,7 +459,70 @@ $('stop').onclick = () => { if (aborter) aborter.abort(); };
 document.querySelectorAll('.pill').forEach(p => {
   p.onclick = () => { $('input').value = p.textContent; send(); };
 });
-$('model').addEventListener('input', () => { $('wModel').textContent = $('model').value.trim() || '—'; });
+$('model').addEventListener('input', () => {
+  $('wModel').textContent = $('model').value.trim() || '—';
+  if (!$('modelMenu').hidden) renderModelMenu(); // live-filter the open menu
+});
+
+// --- model picker dropdown -----------------------------------------------------
+// Replaces the native <datalist>: browsers open it unpredictably (Firefox
+// needs typing, Chrome filters by the prefilled value) and its popup cannot
+// be opened on demand. This menu opens on chevron click or field focus,
+// filters as you type, and closes on outside click / Escape / pick. Free-text
+// model names still work — the input stays a plain text field.
+let modelOptions = [];
+
+function renderModelMenu() {
+  const menu = $('modelMenu');
+  const filter = $('model').value.trim().toLowerCase();
+  menu.innerHTML = '';
+  for (const m of modelOptions) {
+    if (filter && !m.toLowerCase().includes(filter)) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = m;
+    if (m === $('model').value.trim()) b.className = 'sel';
+    b.onclick = () => {
+      $('model').value = m;
+      $('wModel').textContent = m;
+      closeModelMenu();
+    };
+    menu.appendChild(b);
+  }
+  if (!menu.children.length) {
+    const d = document.createElement('div');
+    d.className = 'empty';
+    d.textContent = 'No models available';
+    menu.appendChild(d);
+  }
+}
+
+function openModelMenu() {
+  $('modelMenu').hidden = false;
+  renderModelMenu();
+  if (modelOptions.length) return;
+  // First open can race /api/status; fetch lazily so an early click is not
+  // an empty box.
+  api('GET', '/api/status')
+    .then(st => { modelOptions = st.models || []; renderModelMenu(); })
+    .catch(() => renderModelMenu());
+}
+
+function closeModelMenu() {
+  $('modelMenu').hidden = true;
+}
+
+$('chevIcon').onclick = () => {
+  if ($('modelMenu').hidden) openModelMenu();
+  else closeModelMenu();
+};
+$('model').addEventListener('focus', openModelMenu);
+document.addEventListener('click', e => {
+  if (!$('modelMenu').hidden && !e.target.closest('.modelWrap')) closeModelMenu();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('modelMenu').hidden) closeModelMenu();
+});
 
 // --- send + streaming -------------------------------------------------------------
 function setStreaming(on) {

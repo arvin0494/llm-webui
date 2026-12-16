@@ -22,9 +22,9 @@
   <header>
     <button id="toggleSide" class="iconBtn" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
     <div class="modelWrap">
-      <input type="text" id="model" list="modelList" placeholder="Model" autocomplete="off" aria-label="Model">
-      <datalist id="modelList"></datalist>
-      <span id="chevIcon"></span>
+      <input type="text" id="model" placeholder="Model" autocomplete="off" aria-label="Model">
+      <span id="chevIcon" title="Choose model"></span>
+      <div id="modelMenu" hidden></div>
     </div>
     <div class="spacer"></div>
     <span id="statusDot" class="dot busy" title="Status not checked yet"></span>
@@ -73,7 +73,7 @@
     <section>
       <h3>Connection</h3>
       <div class="field"><label for="sBaseUrl">Server URL</label><input type="text" id="sBaseUrl"></div>
-      <div class="field"><label for="sApiKey">API key</label><input type="password" id="sApiKey" placeholder="(none)"></div>
+      <div class="field"><label for="sApiKey">API key</label><input type="password" id="sApiKey" placeholder="(none)" autocomplete="new-password"></div>
       <div class="field row"><button id="checkSrv" class="ghostBtn">Check server</button><span id="srvStatus"></span></div>
     </section>
     <section>
