@@ -697,6 +697,24 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           }
           line.textContent = label + (d.status === 'running' ? ' …' : d.status === 'error' ? ' (failed)' : '');
           if (d.status !== 'running') line.dataset.done = '1';
+          if (d.images && d.images.length) {
+            const strip = document.createElement('div');
+            strip.className = 'toolImgs';
+            for (const im of d.images) {
+              const a = document.createElement('a');
+              a.href = im.url || im.thumb;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.title = im.title || '';
+              const img = document.createElement('img');
+              img.src = im.thumb;
+              img.alt = im.title || '';
+              img.loading = 'lazy';
+              a.appendChild(img);
+              strip.appendChild(a);
+            }
+            toolBox.appendChild(strip);
+          }
           autoScroll();
         } else if (curEvent === 'done') {
           gotDone = true;

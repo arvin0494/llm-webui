@@ -322,10 +322,13 @@ impl Relay {
             let args: Value =
                 serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
             let detail = tools::detail(&call.name, &args);
-            self.queue.push_back(tool_event(&call.name, &detail, "running"));
-            let result = tools::execute(&self.http, &self.searxng_url, &call.name, &args).await;
-            let status = if result.starts_with("error:") { "error" } else { "done" };
-            self.queue.push_back(tool_event(&call.name, &detail, status));
+            self.queue
+                .push_back(tool_event(&call.name, &detail, "running", &[]));
+            let output = tools::execute(&self.http, &self.searxng_url, &call.name, &args).await;
+            let status = if output.text.starts_with("error:") { "error" } else { "done" };
+            self.queue
+                .push_back(tool_event(&call.name, &detail, status, &output.images));
+            let result = output.text;
             self.messages.push(json!({
                 "role": "tool",
                 "tool_call_id": if call.id.is_empty() { format!("call_{i}") } else { call.id.clone() },
@@ -454,10 +457,11 @@ fn done_event(tokens: u32, secs: f64) -> Event {
         .data(json!({ "tokens": tokens, "seconds": secs }).to_string())
 }
 
-fn tool_event(name: &str, detail: &str, status: &str) -> Event {
-    Event::default()
-        .event("tool")
-        .data(json!({ "name": name, "detail": detail, "status": status }).to_string())
+fn tool_event(name: &str, detail: &str, status: &str, images: &[Value]) -> Event {
+    Event::default().event("tool").data(
+        json!({ "name": name, "detail": detail, "status": status, "images": images })
+            .to_string(),
+    )
 }
 
 fn error_event(message: &str) -> Event {

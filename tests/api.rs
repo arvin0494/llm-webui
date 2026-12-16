@@ -1389,7 +1389,7 @@ async fn web_search_tool_loop() {
     let mut cfg = temp_config(&dir);
     let searxng = spawn_mock_searxng(
         200,
-        r#"{"results":[{"title":"Result A","url":"https://a.example","content":"snippet a"}]}"#,
+        r#"{"results":[{"title":"Result A","url":"https://a.example","content":"snippet a","thumbnail_src":"https://a.example/thumb.jpg"}]}"#,
     )
     .await;
     let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![
@@ -1418,6 +1418,10 @@ async fn web_search_tool_loop() {
         "tool event streamed: {body}"
     );
     assert!(body.contains("final answer"), "final text streamed: {body}");
+    assert!(
+        body.contains("https://a.example/thumb.jpg"),
+        "result thumbnail streamed for the UI strip: {body}"
+    );
 
     let bodies = cap.lock().expect("cap");
     assert_eq!(bodies.len(), 2, "two upstream rounds");

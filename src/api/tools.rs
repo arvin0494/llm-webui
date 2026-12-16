@@ -65,6 +65,19 @@ pub fn detail(name: &str, args: &Value) -> String {
     }
 }
 
+/// What a tool call returns: text for the model, plus image thumbnails
+/// for the UI (search results carry them; the model never sees them).
+pub struct ToolOutput {
+    pub text: String,
+    pub images: Vec<Value>,
+}
+
+impl ToolOutput {
+    fn text_only(text: String) -> Self {
+        ToolOutput { text, images: Vec::new() }
+    }
+}
+
 /// Run one tool call. `args` is the model's arguments JSON (already parsed;
 /// unparseable arguments arrive as an empty object and fail validation here).
 pub async fn execute(
@@ -72,30 +85,32 @@ pub async fn execute(
     searxng_url: &str,
     name: &str,
     args: &Value,
-) -> String {
+) -> ToolOutput {
     match name {
         "web_search" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
             if query.is_empty() {
-                return "error: web_search needs a non-empty query".to_string();
+                return ToolOutput::text_only("error: web_search needs a non-empty query".into());
             }
             web_search(http, searxng_url, query).await
         }
         "fetch_url" => {
             let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
             if url.is_empty() {
-                return "error: fetch_url needs a url".to_string();
+                return ToolOutput::text_only("error: fetch_url needs a url".into());
             }
-            fetch_url(searxng_url, url).await
+            ToolOutput::text_only(fetch_url(searxng_url, url).await)
         }
-        other => format!("error: unknown tool {other}"),
+        other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
 }
 
-async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> String {
+async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> ToolOutput {
     let base = searxng_url.trim().trim_end_matches('/');
     if base.is_empty() {
-        return "error: web search is not configured (searxng_url is empty)".to_string();
+        return ToolOutput::text_only(
+            "error: web search is not configured (searxng_url is empty)".into(),
+        );
     }
     let url = format!("{base}/search");
     let resp = http
@@ -106,19 +121,64 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> S
         .await;
     let resp = match resp {
         Ok(r) => r,
-        Err(e) => return format!("error: search request failed: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: search request failed: {e}")),
     };
     if !resp.status().is_success() {
-        return format!(
+        return ToolOutput::text_only(format!(
             "error: search server returned HTTP {} (is the json format enabled in SearXNG?)",
             resp.status().as_u16()
-        );
+        ));
     }
     let body: Value = match resp.json().await {
         Ok(v) => v,
-        Err(e) => return format!("error: search response was not JSON: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: search response was not JSON: {e}")),
     };
-    format_results(&body)
+    let text = format_results(&body);
+    let mut images = result_images(&body);
+    if images.is_empty() {
+        // General results often carry no thumbnails; one images-category
+        // query fills the strip. UI only — failures just mean no strip.
+        if let Ok(resp) = http
+            .get(&url)
+            .query(&[("q", query), ("format", "json"), ("categories", "images")])
+            .timeout(TOOL_TIMEOUT)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(img_body) = resp.json::<Value>().await {
+                    images = result_images(&img_body);
+                }
+            }
+        }
+    }
+    ToolOutput { text, images }
+}
+
+/// Thumbnails from SearXNG results: {title, url (source page), thumb}.
+/// Only http(s) thumbnails, at most 6.
+fn result_images(body: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some(results) = body.get("results").and_then(Value::as_array) {
+        for r in results {
+            let thumb = ["thumbnail_src", "thumbnail", "img_src"]
+                .iter()
+                .find_map(|k| r.get(k).and_then(Value::as_str))
+                .unwrap_or("");
+            if !(thumb.starts_with("http://") || thumb.starts_with("https://")) {
+                continue;
+            }
+            out.push(json!({
+                "title": r.get("title").and_then(Value::as_str).unwrap_or(""),
+                "url": r.get("url").and_then(Value::as_str).unwrap_or(""),
+                "thumb": thumb,
+            }));
+            if out.len() >= 6 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Top 5 results as title + URL + snippet, hard-capped.
