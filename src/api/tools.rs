@@ -21,7 +21,7 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search the web. Use for current events, facts you are unsure of, or anything that may have changed. Returns titles, URLs, and snippets.",
+                "description": "Search the web. Use for current events, facts you are unsure of, or anything that may have changed. Returns titles, URLs, snippets, and image URLs. When the user asks to see a picture, or an image would help, embed one or more of the returned image URLs in your answer as markdown: ![description](image-url). Only embed image URLs returned by this tool; never invent one.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -152,6 +152,18 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> T
             }
         }
     }
+    // The model also gets the image URLs as text so it can embed them in
+    // its answer as markdown; the strip alone is UI-only and invisible to it.
+    let mut text = text;
+    if !images.is_empty() {
+        text.push_str("\n\nImages (embed as ![description](url) when the user wants to see one):");
+        for im in &images {
+            let title = im.get("title").and_then(Value::as_str).unwrap_or("");
+            let img = im.get("img").and_then(Value::as_str).unwrap_or("");
+            text.push_str(&format!("\n- {title}: {img}"));
+        }
+        text = cap_chars(text, SEARCH_CAP + 2000);
+    }
     ToolOutput { text, images }
 }
 
@@ -168,10 +180,12 @@ fn result_images(body: &Value) -> Vec<Value> {
             if !(thumb.starts_with("http://") || thumb.starts_with("https://")) {
                 continue;
             }
+            let full = r.get("img_src").and_then(Value::as_str).unwrap_or(thumb);
             out.push(json!({
                 "title": r.get("title").and_then(Value::as_str).unwrap_or(""),
                 "url": r.get("url").and_then(Value::as_str).unwrap_or(""),
                 "thumb": thumb,
+                "img": full,
             }));
             if out.len() >= 6 {
                 break;

@@ -1435,6 +1435,13 @@ async fn web_search_tool_loop() {
         tool_msg["content"].as_str().unwrap_or("").contains("Result A"),
         "search results fed back: {tool_msg}"
     );
+    assert!(
+        tool_msg["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("https://a.example/thumb.jpg"),
+        "image URL fed to the model for markdown embedding: {tool_msg}"
+    );
     drop(bodies);
 
     // History holds only user + final assistant; no tool rows.
