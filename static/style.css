@@ -91,12 +91,15 @@ figure.code code { background:none; padding:0; font-size:inherit; }
 .codeBtns { display:flex; align-items:center; gap:2px; }
 /* Inline HTML preview: code left, rendered page right, header across both.
    Stacks vertically on narrow screens where halves would be unreadable. */
-figure.code.previewing { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+/* Break out of the 46rem message column so each half stays usable;
+   264px is the sidebar, the rest is breathing room. */
+figure.code.previewing { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  width:min(64rem, calc(100vw - 312px)); margin-left:calc(50% - min(32rem, (100vw - 312px) / 2)); }
 figure.code.previewing figcaption { grid-column:1 / -1; }
 figure.code.previewing pre { max-height:560px; overflow:auto; }
 iframe.htmlPreview { display:block; width:100%; height:100%; min-height:420px; border:0; border-left:1px solid var(--line); border-radius:0 0 10px 0; background:#fff; }
 @media (max-width:900px) {
-  figure.code.previewing { grid-template-columns:minmax(0,1fr); }
+  figure.code.previewing { grid-template-columns:minmax(0,1fr); width:auto; margin-left:0; }
   iframe.htmlPreview { height:420px; border-left:0; border-top:1px solid var(--line); border-radius:0 0 10px 10px; }
 }
 .actions { display:flex; align-items:center; gap:2px; margin-top:6px; opacity:0; transition:opacity .12s; }
