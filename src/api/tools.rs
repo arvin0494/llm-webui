@@ -1,0 +1,360 @@
+// Built-in tools for the completions tool-call loop: web_search (SearXNG)
+// and fetch_url. No MCP — the tools live here, call out over HTTP, and
+// return plain text the model reads as a role:"tool" message. Every failure
+// becomes an error string result so the model can recover; a tool error
+// never fails the whole completion.
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// Hard caps so one tool result cannot eat the context window.
+const SEARCH_CAP: usize = 4000;
+const FETCH_CAP: usize = 8000;
+const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// OpenAI-style tool definitions sent upstream when web search is on.
+pub fn definitions() -> Value {
+    json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web. Use for current events, facts you are unsure of, or anything that may have changed. Returns titles, URLs, and snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "The search query" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "Fetch a web page and return its text. Use to read a result from web_search in full.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "The http(s) URL to fetch" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }
+    ])
+}
+
+/// Short human label for the UI tool-activity block.
+pub fn detail(name: &str, args: &Value) -> String {
+    match name {
+        "web_search" => args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        "fetch_url" => args
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Run one tool call. `args` is the model's arguments JSON (already parsed;
+/// unparseable arguments arrive as an empty object and fail validation here).
+pub async fn execute(
+    http: &reqwest::Client,
+    searxng_url: &str,
+    name: &str,
+    args: &Value,
+) -> String {
+    match name {
+        "web_search" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+            if query.is_empty() {
+                return "error: web_search needs a non-empty query".to_string();
+            }
+            web_search(http, searxng_url, query).await
+        }
+        "fetch_url" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+            if url.is_empty() {
+                return "error: fetch_url needs a url".to_string();
+            }
+            fetch_url(searxng_url, url).await
+        }
+        other => format!("error: unknown tool {other}"),
+    }
+}
+
+async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> String {
+    let base = searxng_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return "error: web search is not configured (searxng_url is empty)".to_string();
+    }
+    let url = format!("{base}/search");
+    let resp = http
+        .get(&url)
+        .query(&[("q", query), ("format", "json")])
+        .timeout(TOOL_TIMEOUT)
+        .send()
+        .await;
+    let resp = match resp {
+        Ok(r) => r,
+        Err(e) => return format!("error: search request failed: {e}"),
+    };
+    if !resp.status().is_success() {
+        return format!(
+            "error: search server returned HTTP {} (is the json format enabled in SearXNG?)",
+            resp.status().as_u16()
+        );
+    }
+    let body: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => return format!("error: search response was not JSON: {e}"),
+    };
+    format_results(&body)
+}
+
+/// Top 5 results as title + URL + snippet, hard-capped.
+fn format_results(body: &Value) -> String {
+    let results = body
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if results.is_empty() {
+        return "no results".to_string();
+    }
+    let mut out = String::new();
+    for (i, r) in results.iter().take(5).enumerate() {
+        let title = r.get("title").and_then(Value::as_str).unwrap_or("(untitled)");
+        let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+        let snippet = r.get("content").and_then(Value::as_str).unwrap_or("");
+        out.push_str(&format!("{}. {title}\n{url}\n{snippet}\n\n", i + 1));
+        if out.chars().count() >= SEARCH_CAP {
+            break;
+        }
+    }
+    cap_chars(out.trim_end().to_string(), SEARCH_CAP)
+}
+
+async fn fetch_url(searxng_url: &str, raw: &str) -> String {
+    let url = match reqwest::Url::parse(raw) {
+        Ok(u) => u,
+        Err(e) => return format!("error: invalid url: {e}"),
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return "error: only http/https urls can be fetched".to_string();
+    }
+    // SSRF guard: the model must not reach LAN/loopback services through
+    // this tool. The one exception is the configured SearXNG host (the user
+    // pointed us at it deliberately; tests use it for the mock page too).
+    let allowed_host = reqwest::Url::parse(searxng_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    let host = url.host_str().unwrap_or("").to_string();
+    if Some(&host) != allowed_host.as_ref() {
+        if let Err(msg) = check_public_host(&url).await {
+            return format!("error: {msg}");
+        }
+    }
+    // No redirects: a public URL must not bounce the fetch onto the LAN.
+    // The model can fetch the redirect target itself if it is public.
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(TOOL_TIMEOUT)
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("error: cannot build fetch client: {e}"),
+    };
+    let resp = match client.get(url.clone()).send().await {
+        Ok(r) => r,
+        Err(e) => return format!("error: fetch failed: {e}"),
+    };
+    let status = resp.status();
+    if status.is_redirection() {
+        let loc = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        return format!("error: page redirects to {loc}; fetch that url directly");
+    }
+    if !status.is_success() {
+        return format!("error: fetch returned HTTP {}", status.as_u16());
+    }
+    let text = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => return format!("error: reading page failed: {e}"),
+    };
+    let stripped = strip_html(&text);
+    if stripped.is_empty() {
+        return "error: page had no readable text".to_string();
+    }
+    cap_chars(stripped, FETCH_CAP)
+}
+
+/// Resolve the host and refuse if any address is not public. (A DNS-rebinding
+/// race between this check and the fetch remains theoretically possible;
+/// acceptable for a single-user LAN tool, noted here so it is a choice.)
+async fn check_public_host(url: &reqwest::Url) -> Result<(), String> {
+    let host = url.host_str().ok_or("url has no host")?;
+    let port = url.port_or_known_port().unwrap_or(80);
+    // IP literals need no DNS.
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return if is_public_ip(&ip) {
+            Ok(())
+        } else {
+            Err(format!("refusing to fetch non-public address {ip}"))
+        };
+    }
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("cannot resolve {host}: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("cannot resolve {host}"));
+    }
+    for a in &addrs {
+        if !is_public_ip(&a.ip()) {
+            return Err(format!(
+                "refusing to fetch {host}: resolves to non-public address {}",
+                a.ip()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_public_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.octets()[0] == 0
+                // CGNAT 100.64.0.0/10 is not globally routable either.
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])))
+        }
+        IpAddr::V6(v6) => {
+            !(v6.is_loopback()
+                || v6.is_multicast()
+                || v6.is_unspecified()
+                // Unique-local fc00::/7 and link-local fe80::/10.
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                // IPv4-mapped: judge by the embedded v4 address.
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| !is_public_ip(&IpAddr::V4(v4)))
+                    .unwrap_or(false))
+        }
+    }
+}
+
+/// Crude tag stripper: drop script/style bodies, replace tags with spaces,
+/// decode the common entities, collapse whitespace. Good enough for the
+/// model to read; not a parser.
+fn strip_html(html: &str) -> String {
+    // ASCII-only lowercase keeps byte offsets aligned with the original.
+    let lower = html.to_ascii_lowercase();
+    let mut text = String::with_capacity(html.len());
+    let mut i = 0;
+    let bytes = html.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            // Skip script/style blocks entirely, content included.
+            let mut skipped = false;
+            for tag in ["script", "style"] {
+                if lower[i..].starts_with(&format!("<{tag}")) {
+                    if let Some(end) = lower[i..].find(&format!("</{tag}>")) {
+                        i += end + tag.len() + 3;
+                        skipped = true;
+                    }
+                    break;
+                }
+            }
+            if skipped {
+                continue;
+            }
+            match html[i..].find('>') {
+                Some(end) => {
+                    text.push(' ');
+                    i += end + 1;
+                }
+                None => break,
+            }
+        } else {
+            // Copy one char (UTF-8 safe via char_indices on the tail).
+            let ch_len = html[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            text.push_str(&html[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+    let decoded = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cap_chars(s: String, cap: usize) -> String {
+    if s.chars().count() <= cap {
+        s
+    } else {
+        let cut: String = s.chars().take(cap).collect();
+        format!("{cut}\n[truncated]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_ips_are_not_public() {
+        for ip in [
+            "127.0.0.1", "10.0.0.5", "192.168.1.10", "172.16.0.1",
+            "169.254.1.1", "100.64.1.1", "0.0.0.0", "::1", "fe80::1",
+            "fd00::1", "::ffff:127.0.0.1",
+        ] {
+            assert!(!is_public_ip(&ip.parse().unwrap()), "{ip} must be refused");
+        }
+        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(is_public_ip(&ip.parse().unwrap()), "{ip} must be allowed");
+        }
+    }
+
+    #[test]
+    fn strip_html_drops_tags_and_scripts() {
+        let html = "<html><head><style>p{color:red}</style></head><body>\
+                    <h1>Title &amp; more</h1><script>alert(1)</script>\
+                    <p>Hello   world</p></body></html>";
+        assert_eq!(strip_html(html), "Title & more Hello world");
+    }
+
+    #[test]
+    fn format_results_caps_and_counts() {
+        let body = json!({"results": [
+            {"title": "A", "url": "https://a.example", "content": "first"},
+            {"title": "B", "url": "https://b.example", "content": "second"}
+        ]});
+        let out = format_results(&body);
+        assert!(out.contains("1. A") && out.contains("https://b.example"));
+        assert_eq!(format_results(&json!({"results": []})), "no results");
+    }
+}

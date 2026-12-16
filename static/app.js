@@ -78,6 +78,22 @@ let currentChat = null;  // open chat detail incl. working messages array
 let currentSysPrompt = ''; // per-chat system prompt of the open chat ('' = global)
 let aborter = null;      // AbortController while a stream is in flight
 
+// --- web search toggle --------------------------------------------------------
+// Visible only when a SearXNG URL is configured; state is per-composer and
+// sent as web_search:true on each completion while on.
+let webSearchOn = false;
+function updateSearchToggle(searxngUrl) {
+  const btn = $('webSearchToggle');
+  btn.hidden = !(searxngUrl || '').trim();
+  if (btn.hidden) webSearchOn = false;
+  btn.classList.toggle('on', webSearchOn);
+  btn.setAttribute('aria-pressed', String(webSearchOn));
+}
+$('webSearchToggle').onclick = () => {
+  webSearchOn = !webSearchOn;
+  updateSearchToggle('x'); // non-empty: keep visible, just restyle
+};
+
 // --- settings modal + server status -----------------------------------------
 // The browser never talks to the LLM server directly (CORS + key exposure):
 // every probe and save goes through our backend, which holds the key.
@@ -93,6 +109,7 @@ async function loadSettings() {
   $('sTopP').value = s.top_p;
   $('sEffort').value = s.effort || '';
   $('sSysPrompt').value = s.system_prompt || '';
+  $('sSearxng').value = s.searxng_url || '';
 }
 
 async function saveSettings() {
@@ -103,6 +120,7 @@ async function saveSettings() {
     top_p: parseFloat($('sTopP').value),
     effort: $('sEffort').value,
     system_prompt: $('sSysPrompt').value,
+    searxng_url: $('sSearxng').value.trim(),
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key
@@ -113,6 +131,7 @@ async function saveSettings() {
     return;
   }
   closeSettings();
+  updateSearchToggle(body.searxng_url);
   await probeStatus();
 }
 
@@ -609,8 +628,9 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
   const body = row.querySelector('.msgBody');
   const think = document.createElement('details'); think.className = 'think'; think.open = true;
   think.innerHTML = '<summary>' + I.chevR + '<span class="sumT">Thinking…</span></summary><div class="t"></div>';
+  const toolBox = document.createElement('div'); toolBox.className = 'toolBox'; toolBox.hidden = true;
   const answer = document.createElement('div');
-  body.append(think, answer);
+  body.append(think, toolBox, answer);
   const meta = row.querySelector('.meta');
 
   setStreaming(true);
@@ -628,7 +648,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, attachment_ids: attachmentIds || [] }),
+      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
       signal: aborter.signal,
     });
     if (!res.ok) {
@@ -665,6 +685,19 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
             answer.innerHTML = mdToHtml(out);
             autoScroll();
           }
+        } else if (curEvent === 'tool') {
+          // One line per tool call; the running line flips to done/error.
+          toolBox.hidden = false;
+          const label = (d.name === 'web_search' ? 'Searching: ' : 'Fetching: ') + (d.detail || '');
+          let line = toolBox.lastElementChild;
+          if (d.status === 'running' || !line || line.dataset.done) {
+            line = document.createElement('div');
+            line.className = 'toolLine';
+            toolBox.appendChild(line);
+          }
+          line.textContent = label + (d.status === 'running' ? ' …' : d.status === 'error' ? ' (failed)' : '');
+          if (d.status !== 'running') line.dataset.done = '1';
+          autoScroll();
         } else if (curEvent === 'done') {
           gotDone = true;
           const tokens = d.tokens || 0, secs = d.seconds || 0;
@@ -849,6 +882,7 @@ window.addEventListener('keydown', e => {
   try {
     const s = await api('GET', '/api/settings');
     if (!$('model').value.trim() && s.model) setModel(s.model);
+    updateSearchToggle(s.searxng_url);
   } catch (e) {
     /* header stays empty; the probe prefills from the server list */
   }

@@ -16,3 +16,10 @@ model = ""         # empty = pick from the server's model list in the UI
 temperature = 0.75
 top_p = 0.95
 effort = ""        # "" | low | medium | high
+system_prompt = "" # global prompt for every chat; a chat may override it in the UI
+
+[search]
+# SearXNG base URL for the web_search tool (empty = web search off). The
+# instance must have the json format enabled (search.formats in settings.yml).
+# When SearXNG runs on another computer, use its LAN IP here.
+searxng_url = ""   # e.g. "http://localhost:8888"

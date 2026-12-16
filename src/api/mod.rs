@@ -3,4 +3,5 @@ pub mod chats;
 pub mod completions;
 pub mod settings;
 pub mod status;
+pub mod tools;
 pub mod uploads;

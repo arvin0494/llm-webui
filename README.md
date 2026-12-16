@@ -108,6 +108,10 @@ model = ""
 temperature = 0.75
 top_p = 0.95
 effort = ""                              # "" | low | medium | high
+system_prompt = ""                       # global prompt; per-chat override in the UI
+
+[search]
+searxng_url = ""                         # e.g. "http://localhost:8888"; empty = web search off
 ```
 
 Environment overrides:
@@ -121,11 +125,26 @@ Environment overrides:
 | `LLMWEBUI_TEMPERATURE` | `[llm] temperature` | 0.0–2.0 |
 | `LLMWEBUI_TOP_P` | `[llm] top_p` | 0.0–1.0 |
 | `LLMWEBUI_EFFORT` | `[llm] effort` | |
+| `LLMWEBUI_SYSTEM_PROMPT` | `[llm] system_prompt` | |
+| `LLMWEBUI_SEARXNG_URL` | `[search] searxng_url` | empty disables web search |
 | `LLMWEBUI_DB_PATH` | SQLite file | default `data/app.db` |
 | `LLMWEBUI_DATA_DIR` | data directory | default `data` |
 | `LLMWEBUI_MAX_UPLOAD_MB` | upload cap | default 64; `0` rejects all uploads |
 | `LLMWEBUI_HOST` | `[server] host` | |
 | `LLMWEBUI_PORT` | `[server] port` | |
+
+## Web search
+
+Set `[search] searxng_url` (Settings modal or config) to a SearXNG instance
+with the `json` format enabled (`search.formats` in its `settings.yml`), and
+a **Web search** toggle appears in the composer. While it is on, the model
+gets two built-in tools — `web_search` (SearXNG, top 5 results) and
+`fetch_url` (page text, capped; loopback/private addresses are refused) —
+and may call them up to 5 rounds before answering. Tool activity shows above
+the answer; only the final answer is saved to history. The model server must
+support OpenAI-style `tools`/`tool_calls` (Qwen on Basalt/llama.cpp does).
+No MCP server is involved; on another computer this is just two URLs
+(`base_url` for the model, `searxng_url` for search).
 
 ## Attachments
 

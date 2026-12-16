@@ -27,6 +27,9 @@ pub enum MockMode {
     /// First chunk after first_delay_ms, then a long pause, then the rest —
     /// the client can hit Stop while the stream is still open.
     Slow { first_delay_ms: u64 },
+    /// One chunk-list per request, in order (tool-loop rounds); the last
+    /// list repeats if more requests arrive.
+    Sequence(Vec<Vec<String>>),
 }
 
 fn sse_body(text: &str) -> Response {
@@ -45,6 +48,7 @@ pub async fn spawn_mock_upstream(mode: MockMode) -> (String, Arc<Mutex<Vec<Strin
 
     let cap = captured.clone();
     let m = mode.clone();
+    let seq_index = Arc::new(Mutex::new(0usize));
     let app = Router::new()
         // The models list backs GET /api/status in the app's tests.
         .route(
@@ -60,6 +64,7 @@ pub async fn spawn_mock_upstream(mode: MockMode) -> (String, Arc<Mutex<Vec<Strin
         post(move |body: String| {
             let cap = cap.clone();
             let m = m.clone();
+            let seq_index = seq_index.clone();
             async move {
                 // Record the raw request body for later assertions.
                 if let Ok(mut v) = cap.lock() {
@@ -77,6 +82,23 @@ pub async fn spawn_mock_upstream(mode: MockMode) -> (String, Arc<Mutex<Vec<Strin
                             }
                         }
                         if !has_done {
+                            text.push_str("data: [DONE]\n\n");
+                        }
+                        sse_body(&text)
+                    }
+                    MockMode::Sequence(rounds) => {
+                        let idx = {
+                            let mut i = seq_index.lock().expect("seq index");
+                            let cur = *i;
+                            *i += 1;
+                            cur.min(rounds.len().saturating_sub(1))
+                        };
+                        let mut text = String::new();
+                        for line in &rounds[idx] {
+                            text.push_str(line);
+                            text.push_str("\n\n");
+                        }
+                        if !text.contains("[DONE]") {
                             text.push_str("data: [DONE]\n\n");
                         }
                         sse_body(&text)
@@ -212,4 +234,33 @@ pub async fn create_chat(client: &reqwest::Client, app_url: &str, model: &str) -
         .await
         .expect("create chat json");
     v["id"].as_i64().expect("chat id")
+}
+/// Start a fake SearXNG: GET /search answers `status` + `json_body`;
+/// GET /page serves a small HTML page (fetch_url target in tests, allowed
+/// because it shares the configured SearXNG host).
+pub async fn spawn_mock_searxng(status: u16, json_body: &'static str) -> String {
+    let app = Router::new()
+        .route(
+            "/search",
+            get(move || async move {
+                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+                (code, [("content-type", "application/json")], json_body).into_response()
+            }),
+        )
+        .route(
+            "/page",
+            get(|| async {
+                (
+                    [("content-type", "text/html")],
+                    "<html><body><h1>Page title</h1><script>x()</script><p>Readable text here.</p></body></html>",
+                )
+                    .into_response()
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock searxng");
+    let port = listener.local_addr().expect("mock addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("mock searxng serve");
+    });
+    format!("http://127.0.0.1:{port}")
 }

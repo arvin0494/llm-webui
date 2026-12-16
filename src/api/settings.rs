@@ -19,6 +19,7 @@ pub struct SettingsView {
     top_p: f64,
     effort: String,
     system_prompt: String,
+    searxng_url: String,
 }
 
 /// Every field is optional: an absent field keeps the current value. This
@@ -33,6 +34,7 @@ pub struct SettingsPut {
     top_p: Option<f64>,
     effort: Option<String>,
     system_prompt: Option<String>,
+    searxng_url: Option<String>,
 }
 
 /// Masked hint for display: "••••" plus the last four characters, a bare
@@ -59,6 +61,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         top_p: cfg.top_p,
         effort: cfg.effort.clone(),
         system_prompt: cfg.system_prompt.clone(),
+        searxng_url: cfg.searxng_url.clone(),
     }
 }
 
@@ -104,6 +107,14 @@ pub async fn put_settings(
             ));
         }
     }
+    if let Some(u) = body.searxng_url.as_deref().map(str::trim) {
+        // Empty disables web search; anything else must be a URL.
+        if !u.is_empty() && !(u.starts_with("http://") || u.starts_with("https://")) {
+            return Err(AppError::BadRequest(
+                "searxng_url must start with http:// or https://, or be empty".into(),
+            ));
+        }
+    }
     if let Some(e) = body.effort.as_deref() {
         if !matches!(e, "" | "low" | "medium" | "high") {
             return Err(AppError::BadRequest(
@@ -131,6 +142,9 @@ pub async fn put_settings(
     // Any string is a valid prompt; empty turns the global prompt off.
     if let Some(s) = body.system_prompt {
         cfg.system_prompt = s;
+    }
+    if let Some(u) = body.searxng_url {
+        cfg.searxng_url = u.trim().trim_end_matches('/').to_string();
     }
     // Key rules: clear wins over a provided value; a non-empty value
     // replaces; absent or empty keeps. An explicit set/clear also drops the

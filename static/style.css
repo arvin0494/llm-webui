@@ -118,6 +118,11 @@ figure.code code { background:none; padding:0; font-size:inherit; }
 .ok { color:var(--ok); }
 .mFoot { display:flex; justify-content:flex-end; margin-top:16px; }
 
+.toolToggle { background:transparent; border:1px solid var(--line); color:var(--muted); font-size:12px; cursor:pointer; padding:5px 10px; border-radius:999px; }
+.toolToggle:hover { color:var(--text); background:var(--panel2); }
+.toolToggle.on { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
+.toolBox { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-bottom:10px; padding:8px 12px; }
+.toolLine { font-size:12.5px; color:var(--muted); padding:2px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 details.think { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-bottom:10px; overflow:hidden; }
 details.think summary { list-style:none; cursor:pointer; padding:8px 12px; font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:6px; user-select:none; }
 details.think summary::-webkit-details-marker { display:none; }

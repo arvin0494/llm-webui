@@ -18,6 +18,8 @@ pub struct AppConfig {
     /// Global system prompt prepended to every completion unless the chat
     /// carries its own (chats.system_prompt in the database).
     pub system_prompt: String,
+    /// SearXNG base URL for the web_search tool; empty disables web search.
+    pub searxng_url: String,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -40,6 +42,7 @@ impl Default for AppConfig {
             top_p: 0.95,
             effort: String::new(),
             system_prompt: String::new(),
+            searxng_url: String::new(),
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -61,6 +64,13 @@ struct FileConfig {
     server: ServerSec,
     #[serde(default)]
     llm: LlmSec,
+    #[serde(default)]
+    search: SearchSec,
+}
+
+#[derive(Default, Deserialize)]
+struct SearchSec {
+    searxng_url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -85,6 +95,12 @@ struct LlmSec {
 struct OutConfig {
     server: OutServer,
     llm: OutLlm,
+    search: OutSearch,
+}
+
+#[derive(Serialize)]
+struct OutSearch {
+    searxng_url: String,
 }
 
 #[derive(Serialize)]
@@ -189,6 +205,9 @@ impl AppConfig {
                         if let Some(s) = file.llm.system_prompt {
                             cfg.system_prompt = s;
                         }
+                        if let Some(u) = file.search.searxng_url {
+                            cfg.searxng_url = u;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -218,6 +237,7 @@ impl AppConfig {
         cfg.top_p = env_f64("LLMWEBUI_TOP_P", cfg.top_p);
         cfg.effort = env_str("LLMWEBUI_EFFORT", cfg.effort);
         cfg.system_prompt = env_str("LLMWEBUI_SYSTEM_PROMPT", cfg.system_prompt);
+        cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
         cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
         cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
@@ -257,6 +277,9 @@ impl AppConfig {
                 top_p: self.top_p,
                 effort: self.effort.clone(),
                 system_prompt: self.system_prompt.clone(),
+            },
+            search: OutSearch {
+                searxng_url: self.searxng_url.clone(),
             },
         };
         let text = toml::to_string_pretty(&out)
@@ -300,6 +323,7 @@ mod tests {
         cfg.api_key = "sk-test".into();
         cfg.temperature = 0.5;
         cfg.system_prompt = "answer briefly".into();
+        cfg.searxng_url = "http://localhost:8888".into();
         cfg.save_llm().expect("save");
 
         // Reload the written file through the same parser the app uses.
@@ -309,6 +333,7 @@ mod tests {
         assert_eq!(file.llm.api_key.as_deref(), Some("sk-test"));
         assert_eq!(file.llm.temperature, Some(0.5));
         assert_eq!(file.llm.system_prompt.as_deref(), Some("answer briefly"));
+        assert_eq!(file.search.searxng_url.as_deref(), Some("http://localhost:8888"));
         assert_eq!(file.server.port, Some(7777));
         let _ = std::fs::remove_dir_all(&dir);
     }

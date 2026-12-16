@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{json, Value};
-use support::{create_chat, parse_sse, spawn_app, spawn_mock_upstream, temp_config, temp_dir, MockMode};
+use support::{
+    create_chat, parse_sse, spawn_app, spawn_mock_searxng, spawn_mock_upstream, temp_config,
+    temp_dir, MockMode,
+};
 
 #[tokio::test]
 async fn crud_over_http() {
@@ -1348,6 +1351,301 @@ async fn patch_chat_system_prompt() {
         .expect("patch empty")
         .status();
     assert_eq!(status.as_u16(), 400);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+
+/// One streamed tool-call round for the mock upstream: arguments arrive in
+/// two fragments, like real servers send them.
+fn tool_round(name: &str, args_frag1: &str, args_frag2: &str) -> Vec<String> {
+    vec![
+        format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"function\":{{\"name\":\"{name}\",\"arguments\":\"{args_frag1}\"}}}}]}}}}]}}"
+        ),
+        format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":\"{args_frag2}\"}}}}]}}}}]}}"
+        ),
+    ]
+}
+
+fn text_round(text: &str) -> Vec<String> {
+    vec![format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}"
+    )]
+}
+
+/// web_search on: model calls the tool, results go back upstream, final
+/// answer streams and persists; tool rows never enter history.
+#[tokio::test]
+async fn web_search_tool_loop() {
+    let dir = temp_dir("search-loop");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(
+        200,
+        r#"{"results":[{"title":"Result A","url":"https://a.example","content":"snippet a"}]}"#,
+    )
+    .await;
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        tool_round("web_search", "{\"query\":\"rust", " news\"}"),
+        text_round("final answer"),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = searxng;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let body = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "search please", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+    let events = parse_sse(&body);
+    assert!(
+        events.iter().any(|(e, d)| e == "tool" && d.contains("web_search")),
+        "tool event streamed: {body}"
+    );
+    assert!(body.contains("final answer"), "final text streamed: {body}");
+
+    let bodies = cap.lock().expect("cap");
+    assert_eq!(bodies.len(), 2, "two upstream rounds");
+    let first: Value = serde_json::from_str(&bodies[0]).expect("first payload");
+    assert!(first.get("tools").is_some(), "tools offered round 1");
+    let second: Value = serde_json::from_str(&bodies[1]).expect("second payload");
+    let msgs = second["messages"].as_array().expect("messages");
+    let tool_msg = msgs.iter().find(|m| m["role"] == "tool").expect("tool result");
+    assert_eq!(tool_msg["tool_call_id"], "call_1");
+    assert!(
+        tool_msg["content"].as_str().unwrap_or("").contains("Result A"),
+        "search results fed back: {tool_msg}"
+    );
+    drop(bodies);
+
+    // History holds only user + final assistant; no tool rows.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    let msgs = detail["messages"].as_array().expect("msgs");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[1]["content"], "final answer");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Toggle off (default): no tools field upstream, even with SearXNG set.
+#[tokio::test]
+async fn web_search_off_sends_no_tools() {
+    let dir = temp_dir("search-off");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) =
+        spawn_mock_upstream(MockMode::Sequence(vec![text_round("ok")])).await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = "http://127.0.0.1:9".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let payload: Value = serde_json::from_str(&bodies[0]).expect("payload");
+    assert!(payload.get("tools").is_none(), "no tools when off");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// SearXNG failure becomes an error tool result; the completion still
+/// succeeds with the model's final answer.
+#[tokio::test]
+async fn search_failure_is_error_result_not_failed_completion() {
+    let dir = temp_dir("search-fail");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(500, "boom").await;
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        tool_round("web_search", "{\"query\":\"x\"}", ""),
+        text_round("recovered"),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = searxng;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let body = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "search", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+    assert!(body.contains("recovered"), "final answer despite tool error: {body}");
+
+    let bodies = cap.lock().expect("cap");
+    let second: Value = serde_json::from_str(&bodies[1]).expect("second payload");
+    let tool_msg = second["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool result")
+        .clone();
+    assert!(
+        tool_msg["content"].as_str().unwrap_or("").starts_with("error:"),
+        "error result fed back: {tool_msg}"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// fetch_url refuses loopback targets (SSRF guard) via an error result.
+#[tokio::test]
+async fn fetch_url_refuses_loopback() {
+    let dir = temp_dir("fetch-ssrf");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(200, r#"{"results":[]}"#).await;
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        tool_round(
+            "fetch_url",
+            "{\"url\":\"http://127.0.0.1:7777/api/settings\"}",
+            "",
+        ),
+        text_round("blocked"),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = searxng;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "fetch", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let second: Value = serde_json::from_str(&bodies[1]).expect("second payload");
+    let tool_msg = second["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool result")
+        .clone();
+    assert!(
+        tool_msg["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("non-public"),
+        "loopback refused: {tool_msg}"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A model that never stops calling tools hits the round cap: the last
+/// upstream call carries no tools and the stream still terminates.
+#[tokio::test]
+async fn tool_round_cap_forces_final() {
+    let dir = temp_dir("search-cap");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(200, r#"{"results":[]}"#).await;
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![tool_round(
+        "web_search",
+        "{\"query\":\"x\"}",
+        "",
+    )]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = searxng;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let body = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "loop", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+    assert!(body.contains("event: done"), "stream terminates: {body}");
+
+    let bodies = cap.lock().expect("cap");
+    // 5 tool rounds + 1 forced final call without tools.
+    assert_eq!(bodies.len(), 6, "cap reached: {} calls", bodies.len());
+    let last: Value = serde_json::from_str(bodies.last().expect("last")).expect("payload");
+    assert!(last.get("tools").is_none(), "final call has no tools");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// web_search:true without a configured SearXNG is a clean 400, and the
+/// user message is not persisted (retry with the toggle off works).
+#[tokio::test]
+async fn web_search_unconfigured_is_400() {
+    let dir = temp_dir("search-unconfigured");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) =
+        spawn_mock_upstream(MockMode::Sequence(vec![text_round("ok")])).await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let status = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .status();
+    assert_eq!(status.as_u16(), 400);
+
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["messages"].as_array().expect("msgs").len(), 0);
 
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();

@@ -57,6 +57,7 @@
         <textarea id="input" rows="1" placeholder="Message llm-webui…  (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
         <div class="cRow">
           <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
+          <button id="webSearchToggle" class="toolToggle" title="Web search (SearXNG)" aria-pressed="false" hidden>Web search</button>
           <input type="file" id="file" accept="image/*,video/*" multiple hidden>
           <div class="spacer"></div>
           <button id="send" class="sendBtn" title="Send" aria-label="Send"></button>
@@ -103,6 +104,7 @@
           <option value="medium">medium</option>
         </select>
       </div>
+      <div class="field"><label for="sSearxng">SearXNG URL</label><input type="text" id="sSearxng" placeholder="(empty — web search off)"></div>
       <div class="field stack"><label for="sSysPrompt">System prompt</label>
         <textarea id="sSysPrompt" rows="3" placeholder="(none — a chat may override it)"></textarea>
       </div>

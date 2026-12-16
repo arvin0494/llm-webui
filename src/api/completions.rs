@@ -18,6 +18,7 @@ use futures::{stream::unfold, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::api::tools;
 use crate::api::uploads::mime_for_ext;
 use crate::db::Db;
 use crate::error::AppError;
@@ -35,6 +36,21 @@ pub struct ChatRequest {
     /// Ids of previously uploaded attachments to attach to this turn.
     #[serde(default)]
     pub attachment_ids: Vec<i64>,
+    /// Offer the web_search/fetch_url tools this turn (needs searxng_url).
+    #[serde(default)]
+    pub web_search: bool,
+}
+
+/// Tool rounds per turn before a final tool-less answer is forced.
+const MAX_TOOL_ROUNDS: u32 = 5;
+
+/// One tool call being accumulated from streamed deltas: id and name arrive
+/// once, arguments in fragments that concatenate.
+#[derive(Default, Clone)]
+struct ToolCallAcc {
+    id: String,
+    name: String,
+    arguments: String,
 }
 
 /// One placeholder line standing in for an older turn's media: the bytes are
@@ -117,6 +133,23 @@ struct Relay {
     db: Db,
     chat_id: i64,
     partial: Arc<Mutex<Partial>>,
+    // --- Tool loop state (inert when tools_enabled is false) ---
+    http: reqwest::Client,
+    url: String,
+    api_key: String,
+    model: String,
+    temperature: f64,
+    top_p: f64,
+    effort: String,
+    searxng_url: String,
+    tools_enabled: bool,
+    /// Upstream history, grown with assistant tool_calls + tool results.
+    messages: Vec<Value>,
+    tool_calls: Vec<ToolCallAcc>,
+    rounds: u32,
+    /// Partial lengths at this round's start; a tool round's own text is
+    /// truncated away so only the final answer persists.
+    round_mark: (usize, usize),
     /// Never read — kept alive purely so that dropping the Relay (client
     /// disconnect) drops the guard, which persists the partial message.
     #[allow(dead_code)]
@@ -140,9 +173,8 @@ impl Relay {
             // 3. Pull the next upstream chunk.
             match self.bytes.next().await {
                 None => {
-                    // Upstream closed (with or without [DONE]): finalize.
-                    self.finalize();
-                    self.phase = Phase::Done;
+                    // Upstream closed (with or without [DONE]): end of round.
+                    self.end_of_round().await;
                 }
                 Some(Err(e)) => {
                     // Connection broke mid-stream: keep what arrived (marked
@@ -165,9 +197,8 @@ impl Relay {
                         };
                         let data = data.trim_start();
                         if data == "[DONE]" {
-                            self.finalize();
-                            self.phase = Phase::Done;
-                            break; // [DONE] ends the chat; ignore the rest
+                            self.end_of_round().await;
+                            break; // [DONE] ends the round; ignore the rest
                         }
                         // Lines that are not valid JSON are skipped, not
                         // fatal (Review Focus 6: one weird server line must
@@ -190,6 +221,32 @@ impl Relay {
     /// (role-only or finish chunks).
     fn delta_event(&mut self, v: &Value) -> Option<Event> {
         let delta = v.get("choices")?.get(0)?.get("delta")?;
+        if self.tools_enabled {
+            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    let idx = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    while self.tool_calls.len() <= idx {
+                        self.tool_calls.push(ToolCallAcc::default());
+                    }
+                    let acc = &mut self.tool_calls[idx];
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        if !id.is_empty() {
+                            acc.id = id.to_string();
+                        }
+                    }
+                    if let Some(func) = call.get("function") {
+                        if let Some(name) = func.get("name").and_then(Value::as_str) {
+                            if !name.is_empty() {
+                                acc.name = name.to_string();
+                            }
+                        }
+                        if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                            acc.arguments.push_str(args);
+                        }
+                    }
+                }
+            }
+        }
         let content = delta.get("content").and_then(Value::as_str);
         let reasoning = delta.get("reasoning_content").and_then(Value::as_str);
         if content.is_none() && reasoning.is_none() {
@@ -220,6 +277,107 @@ impl Relay {
                 .event("delta")
                 .data(Value::Object(obj).to_string()),
         )
+    }
+
+    /// One upstream round ended. With pending tool calls (and rounds left),
+    /// execute them, append results, and start the next round; otherwise
+    /// this was the final answer.
+    async fn end_of_round(&mut self) {
+        let calls: Vec<ToolCallAcc> = std::mem::take(&mut self.tool_calls)
+            .into_iter()
+            .filter(|c| !c.name.is_empty())
+            .collect();
+        if !self.tools_enabled || calls.is_empty() || self.rounds >= MAX_TOOL_ROUNDS {
+            self.finalize();
+            self.phase = Phase::Done;
+            return;
+        }
+        self.rounds += 1;
+
+        // The tool round's own text ("I'll search…") streamed to the UI but
+        // is not the answer; truncate it from the persisted partial.
+        if let Ok(mut p) = self.partial.lock() {
+            p.content.truncate(self.round_mark.0);
+            p.reasoning.truncate(self.round_mark.1);
+        }
+
+        // Assistant tool_calls message, then one tool result per call.
+        let calls_json: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                json!({
+                    "id": if c.id.is_empty() { format!("call_{i}") } else { c.id.clone() },
+                    "type": "function",
+                    "function": { "name": c.name, "arguments": c.arguments },
+                })
+            })
+            .collect();
+        self.messages.push(json!({
+            "role": "assistant",
+            "content": Value::Null,
+            "tool_calls": calls_json,
+        }));
+        for (i, call) in calls.iter().enumerate() {
+            let args: Value =
+                serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            let detail = tools::detail(&call.name, &args);
+            self.queue.push_back(tool_event(&call.name, &detail, "running"));
+            let result = tools::execute(&self.http, &self.searxng_url, &call.name, &args).await;
+            let status = if result.starts_with("error:") { "error" } else { "done" };
+            self.queue.push_back(tool_event(&call.name, &detail, status));
+            self.messages.push(json!({
+                "role": "tool",
+                "tool_call_id": if call.id.is_empty() { format!("call_{i}") } else { call.id.clone() },
+                "content": result,
+            }));
+        }
+
+        // Next round. After MAX_TOOL_ROUNDS executions the model must answer
+        // without tools, so the loop always terminates.
+        let with_tools = self.rounds < MAX_TOOL_ROUNDS;
+        let payload = self.payload(with_tools);
+        let mut req = self.http.post(&self.url).json(&payload);
+        if !self.api_key.is_empty() {
+            req = req.bearer_auth(&self.api_key);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                self.bytes = resp.bytes_stream().boxed();
+                self.buffer.clear();
+                if let Ok(p) = self.partial.lock() {
+                    self.round_mark = (p.content.len(), p.reasoning.len());
+                }
+            }
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                let snippet: String = text.chars().take(500).collect();
+                self.interrupt(&format!("HTTP {status}: {snippet}"));
+                self.phase = Phase::Done;
+            }
+            Err(e) => {
+                self.interrupt(&format!("cannot reach LLM server: {e}"));
+                self.phase = Phase::Done;
+            }
+        }
+    }
+
+    fn payload(&self, with_tools: bool) -> Value {
+        let mut payload = json!({
+            "model": self.model,
+            "messages": self.messages,
+            "stream": true,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+        });
+        if !self.effort.is_empty() {
+            payload["reasoning_effort"] = json!(self.effort);
+        }
+        if with_tools && self.tools_enabled {
+            payload["tools"] = tools::definitions();
+        }
+        payload
     }
 
     /// Normal completion ([DONE] or upstream close): persist the assistant
@@ -296,6 +454,12 @@ fn done_event(tokens: u32, secs: f64) -> Event {
         .data(json!({ "tokens": tokens, "seconds": secs }).to_string())
 }
 
+fn tool_event(name: &str, detail: &str, status: &str) -> Event {
+    Event::default()
+        .event("tool")
+        .data(json!({ "name": name, "detail": detail, "status": status }).to_string())
+}
+
 fn error_event(message: &str) -> Event {
     Event::default()
         .event("error")
@@ -357,6 +521,21 @@ pub async fn completions(
         return Err(AppError::BadRequest("set a model in Settings".into()));
     }
 
+    // Web search needs a configured SearXNG; fail before persisting so the
+    // client can retry the same message with the toggle off.
+    if body.web_search {
+        let configured = state
+            .config
+            .lock()
+            .map(|c| !c.searxng_url.trim().is_empty())
+            .unwrap_or(false);
+        if !configured {
+            return Err(AppError::BadRequest(
+                "web search is not configured: set searxng_url in Settings".into(),
+            ));
+        }
+    }
+
     // --- Persist this turn's user side. ---
     if regenerate {
         // Drop everything after the last user message; that message stays
@@ -391,7 +570,7 @@ pub async fn completions(
     state.db.touch_chat(id)?;
 
     // Snapshot the config; never hold the mutex across an await point.
-    let (base_url, api_key, temperature, top_p, effort, global_system) = {
+    let (base_url, api_key, temperature, top_p, effort, global_system, searxng_url) = {
         let cfg = state
             .config
             .lock()
@@ -403,6 +582,7 @@ pub async fn completions(
             cfg.top_p,
             cfg.effort.clone(),
             cfg.system_prompt.clone(),
+            cfg.searxng_url.clone(),
         )
     };
 
@@ -490,15 +670,19 @@ pub async fn completions(
         messages.insert(0, json!({ "role": "system", "content": sys }));
     }
 
+    let tools_enabled = body.web_search;
     let mut payload = json!({
         "model": model,
-        "messages": messages,
+        "messages": messages.clone(),
         "stream": true,
         "temperature": temperature,
         "top_p": top_p,
     });
     if !effort.is_empty() {
         payload["reasoning_effort"] = json!(effort);
+    }
+    if tools_enabled {
+        payload["tools"] = tools::definitions();
     }
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
@@ -536,6 +720,19 @@ pub async fn completions(
         db: state.db.clone(),
         chat_id: id,
         partial: partial.clone(),
+        http: state.http.clone(),
+        url,
+        api_key,
+        model,
+        temperature,
+        top_p,
+        effort,
+        searxng_url,
+        tools_enabled,
+        messages,
+        tool_calls: Vec::new(),
+        rounds: 0,
+        round_mark: (0, 0),
         guard: StopGuard {
             db: state.db.clone(),
             chat_id: id,
