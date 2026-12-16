@@ -769,3 +769,206 @@ async fn delete_chat_removes_files() {
     assert!(!path.exists(), "attachment file removed with the chat");
     handle.abort();
 }
+
+// --- task 6: settings + status ---------------------------------------------
+
+#[tokio::test]
+async fn settings_roundtrip_and_persist() {
+    let dir = temp_dir("settings-roundtrip");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg.clone()).await;
+    let client = reqwest::Client::new();
+
+    let res = client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({
+            "base_url": "http://example:9/v1",
+            "api_key": "sk-abcdef1234",
+            "model": "m-9",
+            "temperature": 0.4,
+            "top_p": 0.8,
+            "effort": "low",
+        }))
+        .send()
+        .await
+        .expect("put settings");
+    assert_eq!(res.status().as_u16(), 200);
+    let text = res.text().await.expect("put body");
+    // The raw key must never travel back over HTTP.
+    assert!(!text.contains("sk-abcdef1234"), "raw key leaked: {text}");
+    let body: Value = serde_json::from_str(&text).expect("put json");
+    assert_eq!(body["base_url"], "http://example:9/v1");
+    assert_eq!(body["api_key_set"], true);
+    assert_eq!(body["api_key_masked"], "••••1234");
+    assert_eq!(body["model"], "m-9");
+    assert_eq!(body["temperature"], 0.4);
+    assert_eq!(body["top_p"], 0.8);
+    assert_eq!(body["effort"], "low");
+
+    // The new values landed in config.toml on disk.
+    let file = std::fs::read_to_string(&cfg.config_path).expect("read config");
+    assert!(file.contains("http://example:9/v1"), "file: {file}");
+    assert!(file.contains("m-9"), "file: {file}");
+
+    // A fresh GET reflects the same state.
+    let got: Value = client
+        .get(format!("{app_url}/api/settings"))
+        .send()
+        .await
+        .expect("get settings")
+        .json()
+        .await
+        .expect("get json");
+    assert_eq!(got["api_key_masked"], "••••1234");
+    assert_eq!(got["model"], "m-9");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn settings_blank_key_keeps_existing() {
+    let dir = temp_dir("settings-key");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "api_key": "sk-longkey0000" }))
+        .send()
+        .await
+        .expect("put key");
+
+    // Blank api_key = keep the stored key.
+    client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "model": "b", "api_key": "" }))
+        .send()
+        .await
+        .expect("put blank key");
+    let got: Value = client
+        .get(format!("{app_url}/api/settings"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(got["api_key_set"], true);
+    assert_eq!(got["api_key_masked"], "••••0000");
+    assert_eq!(got["model"], "b");
+
+    // api_key_clear wins and removes the key.
+    client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "api_key_clear": true, "api_key": "sk-newkey9999" }))
+        .send()
+        .await
+        .expect("put clear");
+    let got: Value = client
+        .get(format!("{app_url}/api/settings"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(got["api_key_set"], false);
+    assert_eq!(got["api_key_masked"], "");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn settings_validation_rejects_bad() {
+    let dir = temp_dir("settings-bad");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg.clone()).await;
+    let client = reqwest::Client::new();
+
+    // Establish a known file state first.
+    client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "temperature": 0.4 }))
+        .send()
+        .await
+        .expect("put good");
+    let before = std::fs::read_to_string(&cfg.config_path).expect("read config");
+
+    let bad = client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "temperature": 5.0 }))
+        .send()
+        .await
+        .expect("put bad temp");
+    assert_eq!(bad.status().as_u16(), 400);
+    let bad2 = client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "base_url": "ftp://x" }))
+        .send()
+        .await
+        .expect("put bad url");
+    assert_eq!(bad2.status().as_u16(), 400);
+    let bad3 = client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "effort": "xhigh" }))
+        .send()
+        .await
+        .expect("put bad effort");
+    assert_eq!(bad3.status().as_u16(), 400);
+
+    let after = std::fs::read_to_string(&cfg.config_path).expect("read config");
+    assert_eq!(before, after, "failed PUT must not touch the file");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn status_lists_models() {
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![])).await;
+    let dir = temp_dir("status-list");
+    let mut cfg = temp_config(&dir);
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let v: Value = reqwest::Client::new()
+        .get(format!("{app_url}/api/status"))
+        .send()
+        .await
+        .expect("status")
+        .json()
+        .await
+        .expect("status json");
+    assert_eq!(v["ok"], true);
+    let models = v["models"].as_array().cloned().unwrap_or_default();
+    let ids: Vec<&str> = models.iter().filter_map(|m| m.as_str()).collect();
+    assert!(ids.contains(&"mock-model-1"), "{ids:?}");
+    assert!(ids.contains(&"mock-model-2"), "{ids:?}");
+    assert_eq!(v["error"], Value::Null);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn status_unreachable_is_graceful() {
+    // A port we bind and immediately release: nothing listens on it.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    drop(l);
+    let dir = temp_dir("status-dead");
+    let mut cfg = temp_config(&dir);
+    cfg.base_url = format!("http://127.0.0.1:{port}/v1");
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let v: Value = client
+        .get(format!("{app_url}/api/status"))
+        .send()
+        .await
+        .expect("status")
+        .json()
+        .await
+        .expect("status json");
+    assert_eq!(v["ok"], false);
+    assert!(v["error"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+    // The rest of the app stays healthy.
+    assert_eq!(
+        client.get(format!("{app_url}/")).send().await.expect("root").status().as_u16(),
+        200
+    );
+    handle.abort();
+}

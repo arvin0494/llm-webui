@@ -9,8 +9,8 @@ use axum::{
     body::{Body, Bytes},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::post,
-    Router,
+    routing::{get, post},
+    Json, Router,
 };
 use futures::StreamExt;
 use tokio::net::TcpListener;
@@ -45,7 +45,17 @@ pub async fn spawn_mock_upstream(mode: MockMode) -> (String, Arc<Mutex<Vec<Strin
 
     let cap = captured.clone();
     let m = mode.clone();
-    let app = Router::new().route(
+    let app = Router::new()
+        // The models list backs GET /api/status in the app's tests.
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [{"id": "mock-model-1"}, {"id": "mock-model-2"}],
+                }))
+            }),
+        )
+        .route(
         "/v1/chat/completions",
         post(move |body: String| {
             let cap = cap.clone();

@@ -74,18 +74,97 @@ let currentId = null;    // open chat id (null = welcome screen)
 let currentChat = null;  // open chat detail incl. working messages array
 let aborter = null;      // AbortController while a stream is in flight
 
-// --- settings modal ----------------------------------------------------------
-function openSettings() { $('overlay').hidden = false; $('sBaseUrl').focus(); }
+// --- settings modal + server status -----------------------------------------
+// The browser never talks to the LLM server directly (CORS + key exposure):
+// every probe and save goes through our backend, which holds the key.
+async function loadSettings() {
+  const s = await api('GET', '/api/settings');
+  $('sBaseUrl').value = s.base_url;
+  // The key is write-only over HTTP: a blank field keeps the stored key,
+  // so the masked value only ever shows as a placeholder hint.
+  $('sApiKey').value = '';
+  $('sApiKey').placeholder = s.api_key_set ? s.api_key_masked : '(none)';
+  $('sTemp').value = s.temperature;
+  $('sTempNum').value = s.temperature;
+  $('sTopP').value = s.top_p;
+  $('sEffort').value = s.effort || '';
+}
+
+async function saveSettings() {
+  const body = {
+    base_url: $('sBaseUrl').value.trim(),
+    model: $('model').value.trim(),
+    temperature: parseFloat($('sTempNum').value),
+    top_p: parseFloat($('sTopP').value),
+    effort: $('sEffort').value,
+  };
+  const key = $('sApiKey').value;
+  if (key) body.api_key = key; // blank field keeps the stored key
+  try {
+    await api('PUT', '/api/settings', body);
+  } catch (e) {
+    $('srvStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+    return;
+  }
+  closeSettings();
+  await probeStatus();
+}
+
+/// Probe the backend for LLM server health: header dot, model datalist and
+/// a prefill when the current model is empty or missing from the list.
+async function probeStatus() {
+  const dot = $('statusDot');
+  dot.className = 'dot busy';
+  try {
+    const st = await api('GET', '/api/status');
+    const models = st.models || [];
+    const list = $('modelList');
+    list.innerHTML = '';
+    for (const m of models) {
+      const o = document.createElement('option');
+      o.value = m;
+      list.appendChild(o);
+    }
+    const cur = $('model').value.trim();
+    if (st.ok && models.length && (!cur || !models.includes(cur))) {
+      $('model').value = models[0];
+      $('wModel').textContent = models[0];
+    }
+    dot.className = 'dot ' + (st.ok ? 'ok' : 'bad');
+    dot.title = st.ok
+      ? 'LLM server reachable · ' + models.length + ' models'
+      : 'LLM server unreachable: ' + (st.error || 'unknown error');
+    return st;
+  } catch (e) {
+    dot.className = 'dot bad';
+    dot.title = 'Status check failed: ' + e.message;
+    return null;
+  }
+}
+
+async function openSettings() {
+  $('overlay').hidden = false;
+  $('srvStatus').innerHTML = '';
+  try {
+    await loadSettings();
+  } catch (e) {
+    /* fields keep whatever they had; the modal still opens */
+  }
+  $('sBaseUrl').focus();
+}
 function closeSettings() { $('overlay').hidden = true; }
 $('settingsBtn').onclick = openSettings;
 $('closeModal').onclick = closeSettings;
 $('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
 
-// The real server probe lands with the settings backend; the browser must
-// never call the LLM server directly (CORS + key exposure).
-$('checkSrv').onclick = () => {
-  $('srvStatus').innerHTML = '<span class="err">Server check arrives with the settings backend.</span>';
+$('checkSrv').onclick = async () => {
+  $('srvStatus').innerHTML = '<span class="note">Checking…</span>';
+  const st = await probeStatus();
+  $('srvStatus').innerHTML = st && st.ok
+    ? '<span class="ok">Reachable — ' + (st.models || []).length + ' model(s).</span>'
+    : '<span class="err">Unreachable: ' + esc(st && st.error ? st.error : 'check failed') + '</span>';
 };
+$('saveSettings').onclick = saveSettings;
 
 // temperature slider <-> number box sync (values are saved with task 6)
 $('sTemp').addEventListener('input', () => { $('sTempNum').value = $('sTemp').value; });
@@ -577,7 +656,21 @@ window.addEventListener('keydown', e => {
 });
 
 // --- init ----------------------------------------------------------------------------
-$('wModel').textContent = $('model').value.trim() || '—';
+// Surface the stored model in the header before the status probe runs, so a
+// saved model never hides behind an empty input; the probe then fills the
+// datalist and only prefills when the current model is empty or unknown.
+(async () => {
+  try {
+    const s = await api('GET', '/api/settings');
+    if (!$('model').value.trim() && s.model) {
+      $('model').value = s.model;
+      $('wModel').textContent = s.model;
+    }
+  } catch (e) {
+    /* header stays empty; the user can type or let the probe prefill */
+  }
+  probeStatus(); // fire-and-forget (it never rejects)
+})();
 refreshList();
 refreshWelcome();
 autosize();
