@@ -599,7 +599,7 @@ async fn older_attachments_not_resent() {
         "older media bytes must not be re-sent upstream"
     );
     assert!(
-        second.contains("[image attachment omitted:"),
+        second.contains("[image attachment from an earlier turn:"),
         "placeholder line expected, got {second}"
     );
     handle.abort();

@@ -39,9 +39,13 @@ pub struct ChatRequest {
 
 /// One placeholder line standing in for an older turn's media: the bytes are
 /// never re-sent upstream, or every later turn would re-upload them and eat
-/// context.
+/// context. The wording tells the model it already viewed the attachment in
+/// that earlier turn — a bare "omitted" made it conclude it never saw the
+/// media at all and apologize for its earlier (real) description.
 fn omitted_line(kind: &str, name: &str) -> String {
-    format!("[{kind} attachment omitted: {name}]")
+    format!(
+        "[{kind} attachment from an earlier turn: {name} — you already viewed it then; rely on your earlier description of it]"
+    )
 }
 
 /// What the relay has accumulated so far; shared with the stop guard.
