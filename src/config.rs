@@ -1,0 +1,325 @@
+// Configuration: defaults <- config.toml <- LLMWEBUI_* env overrides (env wins).
+// Loaded once at startup; the settings UI (task 6) mutates it at runtime via
+// the Mutex<AppConfig> in AppState.
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Effective configuration. Every field is public so tests and the settings
+/// handler can read/replace it wholesale.
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub temperature: f64,
+    pub top_p: f64,
+    pub effort: String,
+    pub db_path: PathBuf,
+    pub data_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub max_upload_mb: u64,
+    pub host: String,
+    pub port: u16,
+    /// True when the effective api_key came from LLMWEBUI_API_KEY. Such a
+    /// secret must never be written back to config.toml by save_llm().
+    pub api_key_from_env: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            // llama.cpp's default port; neutral for a general tool.
+            base_url: "http://localhost:8080/v1".to_string(),
+            api_key: String::new(),
+            model: String::new(),
+            temperature: 0.75,
+            top_p: 0.95,
+            effort: String::new(),
+            db_path: PathBuf::from("data/app.db"),
+            data_dir: PathBuf::from("data"),
+            config_path: PathBuf::from("config.toml"),
+            max_upload_mb: 64,
+            host: "0.0.0.0".to_string(),
+            port: 7777,
+            api_key_from_env: false,
+        }
+    }
+}
+
+// --- File shape -----------------------------------------------------------
+// Deserialization uses Option fields so a partial file keeps the defaults for
+// anything it does not mention.
+
+#[derive(Default, Deserialize)]
+struct FileConfig {
+    #[serde(default)]
+    server: ServerSec,
+    #[serde(default)]
+    llm: LlmSec,
+}
+
+#[derive(Default, Deserialize)]
+struct ServerSec {
+    host: Option<String>,
+    port: Option<u16>,
+}
+
+#[derive(Default, Deserialize)]
+struct LlmSec {
+    base_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    temperature: Option<f64>,
+    top_p: Option<f64>,
+    effort: Option<String>,
+}
+
+// Serialization writes the full effective config (no Options).
+#[derive(Serialize)]
+struct OutConfig {
+    server: OutServer,
+    llm: OutLlm,
+}
+
+#[derive(Serialize)]
+struct OutServer {
+    host: String,
+    port: u16,
+}
+
+#[derive(Serialize)]
+struct OutLlm {
+    base_url: String,
+    api_key: String,
+    model: String,
+    temperature: f64,
+    top_p: f64,
+    effort: String,
+}
+
+// --- Env overlay helpers ---------------------------------------------------
+// Invalid numbers abort startup with a printed message (exit code 2); config
+// is only read at boot, never per request.
+
+fn env_str(key: &str, current: String) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(current)
+}
+
+fn env_f64(key: &str, current: f64) -> f64 {
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!("invalid {key}='{v}': expected a number");
+                std::process::exit(2);
+            }
+        },
+        _ => current,
+    }
+}
+
+fn env_u64(key: &str, current: u64) -> u64 {
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!("invalid {key}='{v}': expected a number");
+                std::process::exit(2);
+            }
+        },
+        _ => current,
+    }
+}
+
+fn env_path(key: &str, current: PathBuf) -> PathBuf {
+    std::env::var(key)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(current)
+}
+
+impl AppConfig {
+    /// Defaults <- config.toml (if present) <- env overrides (env wins).
+    pub fn load() -> AppConfig {
+        let mut cfg = AppConfig::default();
+
+        // The config file's own location can be redirected by env.
+        cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
+
+        // 1. File layer.
+        if cfg.config_path.is_file() {
+            match std::fs::read_to_string(&cfg.config_path) {
+                Ok(text) => match toml::from_str::<FileConfig>(&text) {
+                    Ok(file) => {
+                        if let Some(h) = file.server.host {
+                            cfg.host = h;
+                        }
+                        if let Some(p) = file.server.port {
+                            cfg.port = p;
+                        }
+                        if let Some(u) = file.llm.base_url {
+                            cfg.base_url = u;
+                        }
+                        if let Some(k) = file.llm.api_key {
+                            cfg.api_key = k;
+                        }
+                        if let Some(m) = file.llm.model {
+                            cfg.model = m;
+                        }
+                        if let Some(t) = file.llm.temperature {
+                            cfg.temperature = t;
+                        }
+                        if let Some(p) = file.llm.top_p {
+                            cfg.top_p = p;
+                        }
+                        if let Some(e) = file.llm.effort {
+                            cfg.effort = e;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
+                        std::process::exit(2);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("cannot read {}: {e}", cfg.config_path.display());
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // 2. Env layer (wins over the file).
+        cfg.base_url = env_str("LLMWEBUI_BASE_URL", cfg.base_url);
+        // An env-supplied key replaces the file's and is flagged so save_llm()
+        // never persists it back to disk.
+        match std::env::var("LLMWEBUI_API_KEY") {
+            Ok(k) if !k.is_empty() => {
+                cfg.api_key = k;
+                cfg.api_key_from_env = true;
+            }
+            _ => {}
+        }
+        cfg.model = env_str("LLMWEBUI_MODEL", cfg.model);
+        cfg.temperature = env_f64("LLMWEBUI_TEMPERATURE", cfg.temperature);
+        cfg.top_p = env_f64("LLMWEBUI_TOP_P", cfg.top_p);
+        cfg.effort = env_str("LLMWEBUI_EFFORT", cfg.effort);
+        cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
+        cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
+        cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
+        cfg.max_upload_mb = env_u64("LLMWEBUI_MAX_UPLOAD_MB", cfg.max_upload_mb);
+        cfg.host = env_str("LLMWEBUI_HOST", cfg.host);
+        let port = env_u64("LLMWEBUI_PORT", cfg.port as u64);
+        if port > u16::MAX as u64 {
+            eprintln!("invalid LLMWEBUI_PORT='{port}': expected 0-65535");
+            std::process::exit(2);
+        }
+        cfg.port = port as u16;
+
+        cfg
+    }
+
+    /// Write [server] + [llm] to config_path (settings save, task 6).
+    ///
+    /// Exception: when the effective api_key came from the environment, the
+    /// key already in the file is written instead (empty if there is none) —
+    /// an env-supplied secret must never land on disk through a settings save.
+    pub fn save_llm(&self) -> std::io::Result<()> {
+        let api_key = if self.api_key_from_env {
+            existing_file_api_key(&self.config_path).unwrap_or_default()
+        } else {
+            self.api_key.clone()
+        };
+        let out = OutConfig {
+            server: OutServer {
+                host: self.host.clone(),
+                port: self.port,
+            },
+            llm: OutLlm {
+                base_url: self.base_url.clone(),
+                api_key,
+                model: self.model.clone(),
+                temperature: self.temperature,
+                top_p: self.top_p,
+                effort: self.effort.clone(),
+            },
+        };
+        let text = toml::to_string_pretty(&out)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        std::fs::write(&self.config_path, text)
+    }
+}
+
+/// Read the api_key currently stored in the file, if any (used by save_llm
+/// when the live key came from the environment).
+fn existing_file_api_key(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let file: FileConfig = toml::from_str(&text).ok()?;
+    file.llm.api_key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_plan() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.base_url, "http://localhost:8080/v1");
+        assert_eq!(cfg.temperature, 0.75);
+        assert_eq!(cfg.top_p, 0.95);
+        assert_eq!(cfg.max_upload_mb, 64);
+        assert_eq!(cfg.host, "0.0.0.0");
+        assert_eq!(cfg.port, 7777);
+        assert!(!cfg.api_key_from_env);
+    }
+
+    #[test]
+    fn save_and_reload_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("llmwebui-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = AppConfig::default();
+        cfg.config_path = dir.join("config.toml");
+        cfg.base_url = "http://example:9999/v1".into();
+        cfg.api_key = "sk-test".into();
+        cfg.temperature = 0.5;
+        cfg.save_llm().expect("save");
+
+        // Reload the written file through the same parser the app uses.
+        let text = std::fs::read_to_string(&cfg.config_path).expect("read");
+        let file: FileConfig = toml::from_str(&text).expect("parse");
+        assert_eq!(file.llm.base_url.as_deref(), Some("http://example:9999/v1"));
+        assert_eq!(file.llm.api_key.as_deref(), Some("sk-test"));
+        assert_eq!(file.llm.temperature, Some(0.5));
+        assert_eq!(file.server.port, Some(7777));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_key_is_never_written_back() {
+        let dir = std::env::temp_dir().join(format!("llmwebui-cfg-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = AppConfig::default();
+        cfg.config_path = dir.join("config.toml");
+        // Simulate: file had no key, env supplied one.
+        cfg.api_key = "sk-from-env".into();
+        cfg.api_key_from_env = true;
+        cfg.save_llm().expect("save");
+
+        let text = std::fs::read_to_string(&cfg.config_path).expect("read");
+        assert!(
+            !text.contains("sk-from-env"),
+            "env secret leaked into the file: {text}"
+        );
+        let file: FileConfig = toml::from_str(&text).expect("parse");
+        // No key in the file before, none written after (empty at most).
+        assert_eq!(file.llm.api_key.unwrap_or_default(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

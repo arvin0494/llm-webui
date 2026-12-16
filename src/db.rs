@@ -300,6 +300,26 @@ impl Db {
     }
 
     /// Current title of a chat, or None — used to decide auto-naming.
+    /// Delete every message after the last user message (regenerate
+    /// support). Attachments of deleted messages cascade away. Returns how
+    /// many messages were deleted; a chat without user messages is left
+    /// untouched.
+    pub fn truncate_after_last_user(&self, chat_id: i64) -> rusqlite::Result<usize> {
+        let conn = self.lock();
+        let last_user: Option<i64> = conn.query_row(
+            "SELECT MAX(id) FROM messages WHERE chat_id = ?1 AND role = 'user'",
+            params![chat_id],
+            |r| r.get::<_, Option<i64>>(0),
+        )?;
+        match last_user {
+            Some(uid) => Ok(conn.execute(
+                "DELETE FROM messages WHERE chat_id = ?1 AND id > ?2",
+                params![chat_id, uid],
+            )?),
+            None => Ok(0),
+        }
+    }
+
     pub fn get_chat_title(&self, id: i64) -> rusqlite::Result<Option<String>> {
         let conn = self.lock();
         conn.query_row("SELECT title FROM chats WHERE id = ?1", params![id], |r| {
