@@ -703,7 +703,7 @@ $('msgs').addEventListener('click', e => {
   if (pv) {
     const fig = pv.closest('figure.code');
     const existing = fig.querySelector('iframe.htmlPreview');
-    if (existing) { existing.remove(); pv.textContent = 'Preview'; return; }
+    if (existing) { existing.remove(); fig.classList.remove('previewing'); pv.textContent = 'Preview'; return; }
     // Render the model's HTML in a sandboxed iframe: scripts may run (so
     // interactive mockups work) but without allow-same-origin the page gets
     // an opaque origin and cannot touch this UI, its storage, or its API.
@@ -712,6 +712,7 @@ $('msgs').addEventListener('click', e => {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.srcdoc = fig.querySelector('code').textContent;
     fig.appendChild(frame);
+    fig.classList.add('previewing'); // CSS lays code and preview side by side
     pv.textContent = 'Hide preview';
   }
 });
