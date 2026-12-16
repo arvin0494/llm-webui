@@ -29,6 +29,63 @@ database plus uploaded attachments) and serves everything on `0.0.0.0:7777`.
 > **Warning:** there is no authentication and no TLS. This tool is meant for a
 > trusted LAN or localhost only. Do not expose it to the internet.
 
+## Deploy on another computer
+
+The binary is self-contained (embedded UI, compiled-in SQLite, no runtime
+dependencies), so deployment is: get the binary there, put a `config.toml`
+beside it, run it from that folder.
+
+**Option A — copy the binary.** Build once (`cargo build --release`) and
+copy `target/release/llm-webui` (`.exe` on Windows) to the other computer.
+It must match that computer's OS and CPU architecture, and a Linux binary
+also needs a glibc at least as new as the build machine's — when in doubt,
+build on the target computer or use Docker below. Then:
+
+```sh
+mkdir llm-webui && cd llm-webui
+cp /path/to/llm-webui .            # the copied binary
+cp config.example.toml config.toml # from this repo; edit base_url/model
+./llm-webui
+```
+
+Run it from its own folder: `config.toml` and `data/` (database +
+attachments) are resolved relative to the current directory, not the
+binary location — or pin them with `LLMWEBUI_CONFIG_PATH`,
+`LLMWEBUI_DB_PATH`, and `LLMWEBUI_DATA_DIR`. Backing up or moving an
+install is copying `config.toml` + `data/` alongside the binary.
+
+If the model server runs on a *different* computer, `base_url` must use
+that computer's LAN address (e.g. `http://192.168.1.50:9494/v1`) —
+`localhost` would point at the computer running llm-webui. Allow inbound
+TCP 7777 in the firewall if other devices should open the UI; keep
+`host = "127.0.0.1"` if only this computer should.
+
+**Option B — build from source** on the target computer. Needs a Rust
+toolchain (rustup) and a C compiler (for the bundled SQLite):
+
+```sh
+git clone <this repo> && cd llm-webui
+cargo build --release
+cp config.example.toml config.toml   # edit base_url/model
+./target/release/llm-webui
+```
+
+**Option C — Docker:**
+
+```sh
+docker build -t llm-webui .
+docker run -d --name llm-webui -p 7777:7777 \
+  -v llm-webui-data:/data \
+  -e LLMWEBUI_BASE_URL=http://192.168.1.50:9494/v1 \
+  llm-webui
+```
+
+State (config, database, attachments) persists in the `llm-webui-data`
+volume. If the model server runs on the Docker host itself, add
+`--add-host=host.docker.internal:host-gateway` and use
+`http://host.docker.internal:<port>/v1` as the base URL (on Windows/macOS
+that name works without the flag).
+
 ## Configuration
 
 Settings can be changed in the in-app **Settings** modal (they are written back
@@ -87,6 +144,9 @@ latest message only. Deleting a chat deletes its stored files.
   app neither crashes nor hangs.
 - Token throughput shown under answers is a rough proxy (counted content
   chunks per second), not server-reported token usage.
+- The header model picker is a dropdown fed by the server's `/models`
+  list; a model name the server does not list cannot be typed in (a saved
+  model from `config.toml` or an older chat still stays selectable).
 
 ## Design
 

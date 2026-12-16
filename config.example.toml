@@ -1,0 +1,18 @@
+# Copy to config.toml next to the binary (or point LLMWEBUI_CONFIG_PATH at
+# it). Every key is optional; missing keys keep the built-in defaults.
+# Settings changed in the in-app Settings modal are written back here.
+
+[server]
+host = "0.0.0.0"   # 0.0.0.0 = reachable from the LAN; 127.0.0.1 = this PC only
+port = 7777
+
+[llm]
+# OpenAI-compatible base URL, including the /v1 prefix. When llm-webui runs
+# on a different computer than the model server, use that server's LAN IP
+# here — "localhost" would point at this computer, not the model server.
+base_url = "http://localhost:8080/v1"
+api_key = ""       # leave empty if the server needs no key
+model = ""         # empty = pick from the server's model list in the UI
+temperature = 0.75
+top_p = 0.95
+effort = ""        # "" | low | medium | high
