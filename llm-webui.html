@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Basalt Chat</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#101114; --side:#15161a; --panel:#1a1c21; --panel2:#212329; --line:#2a2d34;
+    --text:#e8eaee; --muted:#98a0ab; --faint:#6d7480;
+    --accent:#5b7cfa; --accent-soft:rgba(91,124,250,.14);
+    --danger:#f87171; --ok:#4ade80;
+    --code-bg:#0c0d10;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg:#ffffff; --side:#f7f7f9; --panel:#ffffff; --panel2:#f1f2f4; --line:#e2e4e9;
+    --text:#1b1d22; --muted:#5c636e; --faint:#8a919c;
+    --accent:#4463d8; --accent-soft:rgba(68,99,216,.12);
+    --danger:#dc2626; --ok:#16a34a;
+    --code-bg:#f6f7f9;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; }
+  body { margin:0; font-family:system-ui,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); display:flex; overflow:hidden; }
+  button { font-family:inherit; }
+  svg { display:block; }
+
+  /* ---------- sidebar ---------- */
+  aside { width:264px; flex:0 0 264px; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; transition:margin-left .2s ease; }
+  body.side-closed aside { margin-left:-264px; }
+  .brand { display:flex; align-items:center; gap:9px; padding:14px 16px 8px; font-weight:700; font-size:15px; }
+  .brand svg { width:20px; height:20px; color:var(--accent); }
+  #newChat { display:flex; align-items:center; gap:8px; margin:6px 12px; padding:9px 12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; color:var(--text); font-size:13.5px; font-weight:600; cursor:pointer; transition:border-color .15s; }
+  #newChat:hover { border-color:var(--accent); }
+  #newChat svg { width:16px; height:16px; color:var(--accent); }
+  .searchWrap { position:relative; margin:2px 12px 8px; }
+  .searchWrap svg { position:absolute; left:10px; top:50%; transform:translateY(-50%); width:15px; height:15px; color:var(--faint); pointer-events:none; }
+  #chatSearch { width:100%; background:var(--panel); border:1px solid var(--line); border-radius:9px; color:var(--text); padding:7px 10px 7px 31px; font-size:13px; outline:none; }
+  #chatSearch:focus { border-color:var(--accent); }
+  #chatList { flex:1; overflow-y:auto; padding:2px 8px; display:flex; flex-direction:column; gap:2px; }
+  .groupLabel { font-size:11.5px; color:var(--faint); padding:10px 10px 4px; }
+  .chatItem { position:relative; border-radius:9px; }
+  .chatItem .open { width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:9px; color:var(--text); padding:8px 54px 8px 10px; cursor:pointer; font-size:13px; }
+  .chatItem .open:hover { background:var(--panel); }
+  .chatItem.active .open { background:var(--panel2); }
+  .chatItem .open .t { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .itemActions { position:absolute; right:6px; top:50%; transform:translateY(-50%); display:flex; gap:2px; opacity:0; transition:opacity .12s; }
+  .chatItem:hover .itemActions, .chatItem:focus-within .itemActions { opacity:1; }
+  .itemActions button { background:transparent; border:0; color:var(--faint); cursor:pointer; padding:4px; border-radius:6px; }
+  .itemActions button:hover { color:var(--text); background:var(--panel); }
+  .itemActions button.del:hover { color:var(--danger); }
+  .itemActions svg { width:14px; height:14px; }
+  .emptySide { font-size:12.5px; color:var(--faint); padding:14px 10px; line-height:1.5; }
+  .sideFoot { border-top:1px solid var(--line); padding:9px 12px; display:flex; align-items:center; gap:8px; }
+  .uAvatar { width:27px; height:27px; border-radius:50%; background:var(--panel2); border:1px solid var(--line); display:flex; align-items:center; justify-content:center; color:var(--muted); flex:0 0 27px; }
+  .uAvatar svg { width:15px; height:15px; }
+  .uName { flex:1; font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+  /* ---------- generic icon buttons ---------- */
+  .iconBtn { background:transparent; border:0; color:var(--muted); cursor:pointer; padding:7px; border-radius:8px; transition:background .12s,color .12s; }
+  .iconBtn:hover { background:var(--panel2); color:var(--text); }
+  .iconBtn svg { width:18px; height:18px; }
+  .ghostBtn { background:var(--panel2); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:6px 12px; font-size:12.5px; cursor:pointer; }
+  .ghostBtn:hover { border-color:var(--accent); }
+
+  /* ---------- main column ---------- */
+  #main { flex:1; min-width:0; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:6px; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .modelWrap { position:relative; }
+  .modelWrap svg { position:absolute; right:8px; top:50%; transform:translateY(-50%); width:14px; height:14px; color:var(--faint); pointer-events:none; }
+  #model { background:var(--panel); border:1px solid var(--line); border-radius:9px; color:var(--text); padding:6px 26px 6px 11px; font-size:13px; width:230px; outline:none; }
+  #model:focus { border-color:var(--accent); }
+  .spacer { flex:1; }
+  .dot { width:9px; height:9px; border-radius:50%; margin:0 6px; flex:0 0 9px; }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--danger); } .dot.busy { background:var(--faint); }
+
+  #scroll { flex:1; overflow-y:auto; display:flex; flex-direction:column; }
+  #msgs { width:100%; max-width:46rem; margin:0 auto; padding:24px 16px 12px; display:flex; flex-direction:column; gap:22px; }
+
+  /* ---------- messages ---------- */
+  .msgRow { display:flex; gap:12px; }
+  .avatar { width:28px; height:28px; border-radius:50%; flex:0 0 28px; display:flex; align-items:center; justify-content:center; margin-top:2px; }
+  .avatar svg { width:16px; height:16px; }
+  .msgRow.user .avatar { background:var(--panel2); border:1px solid var(--line); color:var(--muted); }
+  .msgRow.assistant .avatar { background:var(--accent-soft); color:var(--accent); }
+  .msgMain { flex:1; min-width:0; }
+  .msgHead { font-size:13px; font-weight:600; margin-bottom:4px; }
+  .msgBody { font-size:14.5px; line-height:1.65; overflow-wrap:anywhere; }
+  .msgBody p { margin:0 0 8px; } .msgBody p:last-child { margin-bottom:0; }
+  .msgBody ul { margin:4px 0 8px; padding-left:20px; } .msgBody li { margin:3px 0; }
+  .msgBody h4 { margin:12px 0 6px; font-size:1.1em; }
+  .msgBody img.att, .msgBody video.att { max-width:340px; width:100%; border-radius:10px; display:block; margin-top:8px; border:1px solid var(--line); }
+  .msgBody code { font-family:ui-monospace,"Cascadia Code",monospace; font-size:.9em; background:var(--panel2); border-radius:5px; padding:1px 5px; }
+  .msgBody pre { margin:0; }
+  figure.code { position:relative; background:var(--code-bg); border:1px solid var(--line); border-radius:10px; margin:10px 0; }
+  figure.code figcaption { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); font-size:11.5px; color:var(--faint); }
+  figure.code pre { padding:12px 14px; overflow-x:auto; font-size:13px; line-height:1.55; }
+  figure.code code { background:none; padding:0; font-size:inherit; }
+  .copyCode { background:transparent; border:0; color:var(--faint); font-size:11.5px; cursor:pointer; padding:2px 6px; border-radius:5px; }
+  .copyCode:hover { color:var(--text); background:var(--panel2); }
+  .actions { display:flex; align-items:center; gap:2px; margin-top:6px; opacity:0; transition:opacity .12s; }
+  .msgRow:hover .actions, .msgRow:focus-within .actions { opacity:1; }
+  .actions .iconBtn { padding:5px; } .actions .iconBtn svg { width:15px; height:15px; }
+  .meta { font-size:11.5px; color:var(--faint); margin-left:8px; }
+  .err { color:var(--danger); }
+
+  details.think { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-bottom:10px; overflow:hidden; }
+  details.think summary { list-style:none; cursor:pointer; padding:8px 12px; font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:6px; user-select:none; }
+  details.think summary::-webkit-details-marker { display:none; }
+  details.think summary svg { width:13px; height:13px; transition:transform .15s; }
+  details.think[open] summary svg { transform:rotate(90deg); }
+  details.think .t { padding:0 12px 10px; color:var(--muted); font-size:13.5px; white-space:pre-wrap; line-height:1.55; }
+
+  /* ---------- welcome ---------- */
+  #welcome { margin:auto; padding:48px 16px; text-align:center; width:100%; max-width:46rem; }
+  .wLogo { width:56px; height:56px; border-radius:50%; background:var(--accent-soft); color:var(--accent); display:flex; align-items:center; justify-content:center; margin:0 auto 16px; }
+  .wLogo svg { width:28px; height:28px; }
+  #welcome h1 { font-size:25px; font-weight:700; margin:0 0 6px; }
+  .wSub { font-size:13.5px; color:var(--muted); margin:0 0 24px; }
+  .pills { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; }
+  .pill { background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:999px; padding:8px 15px; font-size:13px; cursor:pointer; transition:border-color .12s; }
+  .pill:hover { border-color:var(--accent); }
+
+  /* ---------- composer ---------- */
+  #composerWrap { width:100%; padding:10px 16px 14px; }
+  #composerInner { max-width:46rem; margin:0 auto; }
+  #preview { display:flex; align-items:center; gap:9px; margin-bottom:8px; font-size:12.5px; color:var(--muted); }
+  #preview img { height:42px; border-radius:8px; border:1px solid var(--line); }
+  #composer { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:10px 10px 8px 14px; display:flex; flex-direction:column; gap:8px; transition:border-color .15s, box-shadow .15s; }
+  #composer:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+  #input { background:transparent; border:0; outline:none; resize:none; color:var(--text); font-family:inherit; font-size:14.5px; line-height:1.55; min-height:24px; max-height:35vh; padding:2px 0; }
+  #input::placeholder { color:var(--faint); }
+  .cRow { display:flex; align-items:center; gap:6px; }
+  .sendBtn { width:34px; height:34px; border-radius:50%; border:0; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:filter .12s, opacity .12s; }
+  .sendBtn svg { width:17px; height:17px; }
+  #send { background:var(--accent); color:#fff; }
+  #send:hover { filter:brightness(1.12); }
+  #send:disabled { opacity:.35; cursor:default; }
+  #stop { background:var(--panel2); border:1px solid var(--line); color:var(--text); }
+  #stop:hover { border-color:var(--danger); color:var(--danger); }
+  .hint { text-align:center; font-size:11.5px; color:var(--faint); margin-top:8px; }
+
+  /* ---------- settings modal ---------- */
+  #overlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:50; padding:16px; }
+  #modal { background:var(--side); border:1px solid var(--line); border-radius:16px; width:min(560px,100%); max-height:85vh; overflow-y:auto; padding:18px 22px 22px; }
+  .mHead { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .mHead h2 { font-size:16px; margin:0; }
+  #modal section { margin-bottom:20px; }
+  #modal h3 { font-size:13px; font-weight:600; margin:0 0 10px; color:var(--text); }
+  .field { display:flex; align-items:center; gap:10px; margin-bottom:9px; }
+  .field > label { width:112px; flex:0 0 112px; font-size:13px; color:var(--muted); }
+  .field input[type="text"], .field input[type="password"], .field select { flex:1; min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:8px; color:var(--text); padding:7px 10px; font-size:13px; outline:none; }
+  .field input:focus, .field select:focus { border-color:var(--accent); }
+  .field input[type="range"] { flex:1; accent-color:var(--accent); }
+  .field .num { flex:0 0 58px; width:58px; }
+  .field.row { justify-content:flex-start; }
+  #srvStatus { font-size:12.5px; color:var(--muted); line-height:1.5; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+  .seg button { background:transparent; border:0; color:var(--muted); padding:7px 16px; font-size:13px; cursor:pointer; }
+  .seg button.on { background:var(--panel2); color:var(--text); font-weight:600; }
+  .note { font-size:12.5px; color:var(--muted); line-height:1.55; margin:0 0 10px; }
+  .dangerBtn { background:transparent; border:1px solid var(--danger); color:var(--danger); border-radius:8px; padding:7px 13px; font-size:12.5px; cursor:pointer; }
+  .dangerBtn:hover { background:rgba(248,113,113,.1); }
+
+  ::-webkit-scrollbar { width:9px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:6px; } ::-webkit-scrollbar-track { background:transparent; }
+
+  @media (max-width:760px) {
+    aside { position:fixed; z-index:20; height:100vh; margin-left:0 !important; transform:translateX(-100%); transition:transform .2s ease; box-shadow:0 0 40px rgba(0,0,0,.5); }
+    body.show-side aside { transform:translateX(0); }
+    #model { width:150px; }
+  }
+</style>
+</head>
+<body><aside>
+  <div class="brand"><span id="brandIcon"></span>Basalt Chat</div>
+  <button id="newChat"><span id="newChatIcon"></span>New chat</button>
+  <div class="searchWrap"><span id="searchIcon"></span><input type="text" id="chatSearch" placeholder="Search chats… (Ctrl+K)"></div>
+  <nav id="chatList"></nav>
+  <div class="sideFoot">
+    <span class="uAvatar"><span id="userIcon"></span></span>
+    <span class="uName">Local user</span>
+    <button id="themeBtn" class="iconBtn" title="Toggle theme"></button>
+    <button id="settingsBtn" class="iconBtn" title="Settings"></button>
+  </div>
+</aside>
+
+<div id="main">
+  <header>
+    <button id="toggleSide" class="iconBtn" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
+    <div class="modelWrap">
+      <input type="text" id="model" list="modelList" placeholder="Model" autocomplete="off" aria-label="Model">
+      <datalist id="modelList"></datalist>
+      <span id="chevIcon"></span>
+    </div>
+    <div class="spacer"></div>
+    <span id="statusDot" class="dot busy" title="Checking server…"></span>
+    <button id="exportChat" class="iconBtn" title="Export chat as Markdown" aria-label="Export chat"></button>
+  </header>
+
+  <div id="scroll">
+    <div id="msgs"></div>
+    <div id="welcome" hidden>
+      <div class="wLogo"><span id="logoIcon"></span></div>
+      <h1>How can I help you today?</h1>
+      <p class="wSub">Model: <b id="wModel"></b> · chats are saved in this browser</p>
+      <div class="pills">
+        <button class="pill">Explain a concept in simple terms</button>
+        <button class="pill">Help me brainstorm ideas</button>
+        <button class="pill">Write and debug a small script</button>
+        <button class="pill">Summarize text I paste next</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="composerWrap">
+    <div id="composerInner">
+      <div id="preview" hidden><img id="previewImg" alt=""><span id="previewName"></span><button id="clearImg" class="iconBtn" title="Remove attachment" aria-label="Remove attachment"></button></div>
+      <div id="composer">
+        <textarea id="input" rows="1" placeholder="Message Basalt…  (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+        <div class="cRow">
+          <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
+          <input type="file" id="file" accept="image/*,video/*" hidden>
+          <div class="spacer"></div>
+          <button id="send" class="sendBtn" title="Send" aria-label="Send"></button>
+          <button id="stop" class="sendBtn" title="Stop" aria-label="Stop" hidden></button>
+        </div>
+      </div>
+      <div class="hint">Basalt can make mistakes. Verify important information.</div>
+    </div>
+  </div>
+</div>
+
+<div id="overlay" hidden>
+  <div id="modal" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="mHead">
+      <h2 id="setTitle">Settings</h2>
+      <button id="closeModal" class="iconBtn" title="Close" aria-label="Close"></button>
+    </div>
+    <section>
+      <h3>Connection</h3>
+      <div class="field"><label for="sBaseUrl">Server URL</label><input type="text" id="sBaseUrl"></div>
+      <div class="field"><label for="sApiKey">API key</label><input type="password" id="sApiKey" placeholder="(none)"></div>
+      <div class="field row"><button id="checkSrv" class="ghostBtn">Check server</button><span id="srvStatus"></span></div>
+    </section>
+    <section>
+      <h3>Generation</h3>
+      <div class="field"><label for="sTemp">Temperature</label><input type="range" id="sTemp" min="0" max="1.5" step="0.05"><input type="text" class="num" id="sTempNum"></div>
+      <div class="field"><label for="sTopP">Top-p</label><input type="text" class="num" id="sTopP"></div>
+      <div class="field"><label for="sEffort">Reasoning effort</label>
+        <select id="sEffort">
+          <option value="">(server default)</option>
+          <option value="low">low</option>
+          <option value="high">high</option>
+          <option value="xhigh">xhigh</option>
+        </select>
+      </div>
+    </section>
+    <section>
+      <h3>Appearance</h3>
+      <div class="seg"><button id="thDark">Dark</button><button id="thLight">Light</button></div>
+    </section>
+    <section>
+      <h3>Data</h3>
+      <p class="note">Chats are auto-saved to this browser (localStorage). Export a chat as Markdown for a file backup.</p>
+      <button id="deleteAll" class="dangerBtn">Delete all chats</button>
+    </section>
+  </div>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('basaltchat.' + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('basaltchat.' + k, v); } catch {} }
+};
+
+// --- icons (inline, stroke = currentColor) ---
+const S = (inner, w) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (w || 1.8) + '" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>';
+const I = {
+  menu: S('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+  plus: S('<path d="M12 5v14M5 12h14"/>'),
+  search: S('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>', 1.7),
+  pencil: S('<path d="M4 20h4L20 8l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>', 1.6),
+  x: S('<path d="M6 6l12 12M18 6 6 18"/>'),
+  trash: S('<path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13"/>', 1.6),
+  sliders: S('<path d="M4 8h9M19 8h1M4 16h4M14 16h6"/><circle cx="16" cy="8" r="2.4"/><circle cx="11" cy="16" r="2.4"/>', 1.6),
+  sun: S('<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>', 1.6),
+  moon: S('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>', 1.6),
+  download: S('<path d="M12 4v11m0 0 4-4m-4 4-4-4M4 19h16"/>', 1.7),
+  user: S('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.4-3 4-4.5 7-4.5s5.6 1.5 7 4.5"/>', 1.6),
+  mountain: S('<path d="M3 19 9.5 6.5l4 7L16 10l5 9H3Z"/>', 1.7),
+  arrowUp: S('<path d="M12 19V5m0 0-6 6m6-6 6 6"/>', 2),
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>',
+  copy: S('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>', 1.6),
+  check: S('<path d="m5 13 4 4L19 7"/>', 2),
+  regen: S('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>', 1.7),
+  chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
+  chevD: S('<path d="m6 9 6 6 6-6"/>', 2)
+};
+
+// static icons
+$('brandIcon').innerHTML = I.mountain;
+$('logoIcon').innerHTML = I.mountain;
+$('newChatIcon').innerHTML = I.plus;
+$('searchIcon').innerHTML = I.search;
+$('userIcon').innerHTML = I.user;
+$('toggleSide').innerHTML = I.menu;
+$('chevIcon').innerHTML = I.chevD;
+$('exportChat').innerHTML = I.download;
+$('attach').innerHTML = I.plus;
+$('send').innerHTML = I.arrowUp;
+$('stop').innerHTML = I.stop;
+$('clearImg').innerHTML = I.x;
+$('closeModal').innerHTML = I.x;
+$('settingsBtn').innerHTML = I.sliders;
+
+// --- theme ---
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  store.set('theme', t);
+  $('themeBtn').innerHTML = t === 'light' ? I.moon : I.sun;
+  $('thDark').classList.toggle('on', t === 'dark');
+  $('thLight').classList.toggle('on', t === 'light');
+}
+$('themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+$('thDark').onclick = () => applyTheme('dark');
+$('thLight').onclick = () => applyTheme('light');
+
+// --- settings modal ---
+function openSettings() { $('overlay').hidden = false; $('sBaseUrl').focus(); }
+function closeSettings() { $('overlay').hidden = true; }
+$('settingsBtn').onclick = openSettings;
+$('closeModal').onclick = closeSettings;
+$('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
+
+// --- fields (settings modal + header model) ---
+const fields = {
+  baseUrl: $('sBaseUrl'), apiKey: $('sApiKey'), model: $('model'),
+  temp: $('sTemp'), tempNum: $('sTempNum'), topP: $('sTopP'), effort: $('sEffort')
+};
+fields.baseUrl.value = store.get('baseUrl', 'http://localhost:9494/v1');
+fields.apiKey.value = store.get('apiKey', '');
+fields.model.value = store.get('model', 'Qwen4-35B-A3B');
+fields.temp.value = store.get('temp', '0.75');
+fields.tempNum.value = fields.temp.value;
+fields.topP.value = store.get('topP', '0.95');
+fields.effort.value = store.get('effort', 'high');
+$('wModel').textContent = fields.model.value;
+
+for (const [el, key] of [[fields.baseUrl, 'baseUrl'], [fields.apiKey, 'apiKey'], [fields.model, 'model'], [fields.topP, 'topP'], [fields.effort, 'effort']])
+  el.addEventListener('change', () => { store.set(key, el.value.trim()); if (el === fields.model) $('wModel').textContent = el.value.trim(); });
+fields.temp.addEventListener('input', () => { fields.tempNum.value = fields.temp.value; store.set('temp', fields.temp.value); });
+fields.tempNum.addEventListener('change', () => { fields.temp.value = fields.tempNum.value; store.set('temp', fields.tempNum.value); });
+
+function base() { return fields.baseUrl.value.trim().replace(/\/$/, ''); }
+function root() { return base().replace(/\/v1$/, ''); }
+function authHeaders() {
+  return fields.apiKey.value.trim() ? { 'Authorization': 'Bearer ' + fields.apiKey.value.trim() } : {};
+}
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+// Probe the server before chatting: which port answers, and which models are loaded.
+async function probe() {
+  const dot = $('statusDot');
+  dot.className = 'dot busy'; dot.title = 'Checking server…';
+  $('srvStatus').textContent = 'Checking server…';
+  const b = base();
+  try {
+    const res = await fetch(b + '/models', { headers: authHeaders() });
+    const text = await res.text();
+    if (!res.ok) {
+      dot.className = 'dot bad'; dot.title = 'Server error ' + res.status;
+      if (res.status === 401) $('srvStatus').innerHTML = '<span class="err">API key required.</span> Add it under Connection, then check again.';
+      else if (text.trimStart().startsWith('<')) $('srvStatus').innerHTML = '<span class="err">Got HTML instead of JSON from ' + esc(b) + '.</span> That port is not Basalt — likely another server (e.g. Pi serve on 9494). Stop it, then start Basalt.';
+      else $('srvStatus').innerHTML = '<span class="err">HTTP ' + res.status + ':</span> ' + esc(text.slice(0, 200));
+      return;
+    }
+    let ids = [];
+    try { const j = JSON.parse(text); const list = j.data || j.models || []; ids = list.map(m => m.id || m.name).filter(Boolean); } catch {}
+    $('modelList').innerHTML = ids.map(id => '<option value="' + esc(id) + '"></option>').join('');
+    if (ids.length && !ids.includes(fields.model.value.trim())) {
+      fields.model.value = ids[0]; store.set('model', ids[0]); $('wModel').textContent = ids[0];
+    }
+    let svc = '';
+    try {
+      const h = await fetch(root() + '/health', { headers: authHeaders() });
+      if (h.ok) { const hj = await h.json(); if (hj.service) svc = hj.service; }
+    } catch {}
+    dot.className = 'dot ok'; dot.title = (svc || 'Server') + ' reachable';
+    $('srvStatus').innerHTML = '<b>' + esc(svc || 'Server') + ' OK</b> · models: <b>' + esc(ids.join(', ') || fields.model.value.trim()) + '</b>' +
+      (svc && svc !== 'basalt' ? ' — <span class="err">this is not Basalt</span>' : '');
+  } catch (e) {
+    dot.className = 'dot bad'; dot.title = 'Server unreachable';
+    $('srvStatus').innerHTML = '<span class="err">Cannot reach ' + esc(b) + '.</span> ' +
+      'If Basalt is running, it may be CORS — start it with <b>--cors-origin "*"</b>. ' +
+      'If another server owns that port, stop it first.';
+  }
+}
+$('checkSrv').onclick = probe;
+fields.baseUrl.addEventListener('change', probe);
+fields.apiKey.addEventListener('change', probe);
+probe();
+// --- state ---
+let history = [];          // OpenAI-format messages for the current chat
+let imageData = null;      // data URL of attached image/video
+let attachKind = 'image';  // 'image' | 'video'
+let aborter = null;
+
+// --- saved chats (localStorage) ---
+let chats = [];
+try { chats = JSON.parse(localStorage.getItem('basaltchat.chats') || '[]'); } catch { chats = []; }
+let currentId = null;
+
+function stripImages(list) {
+  return list.map(c => ({ ...c, messages: c.messages.map(m => Array.isArray(m.content)
+    ? { ...m, content: m.content.map(part => (part.type === 'image_url' || part.type === 'video_url') ? { type: 'text', text: '[media — not saved]' } : part) }
+    : m) }));
+}
+function saveChats() {
+  try { localStorage.setItem('basaltchat.chats', JSON.stringify(chats)); }
+  catch {
+    // Probably full from image data URLs: save without images rather than lose everything.
+    try { localStorage.setItem('basaltchat.chats', JSON.stringify(stripImages(chats))); } catch {}
+  }
+}
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  return (content || []).filter(p => p.type === 'text').map(p => p.text).join(' ');
+}
+function persist() {
+  if (!history.length) return;
+  let chat = chats.find(c => c.id === currentId);
+  if (!chat) {
+    chat = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), created: Date.now() };
+    chats.unshift(chat); currentId = chat.id;
+  }
+  chat.messages = history;
+  chat.title = (textOf(history.find(m => m.role === 'user')?.content) || 'Untitled').slice(0, 60);
+  chat.updated = Date.now();
+  chats.sort((a, b) => b.updated - a.updated);
+  saveChats(); renderList();
+}
+
+// --- sidebar list, grouped by date like OpenWebUI ---
+function dayBucket(ts) {
+  const startOf = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = (startOf(new Date()) - startOf(new Date(ts))) / 86400000;
+  if (diff <= 0) return 'Today';
+  if (diff <= 1) return 'Yesterday';
+  if (diff <= 7) return 'Previous 7 Days';
+  if (diff <= 30) return 'Previous 30 Days';
+  return 'Older';
+}
+function renderList() {
+  const q = $('chatSearch').value.trim().toLowerCase();
+  const list = $('chatList'); list.innerHTML = '';
+  const shown = chats.filter(c => !q || (c.title + ' ' + c.messages.map(m => textOf(m.content)).join(' ')).toLowerCase().includes(q));
+  if (!shown.length) {
+    list.innerHTML = '<div class="emptySide">' + (chats.length ? 'No chats match "' + esc(q) + '".' : 'No saved chats yet. Start one below.') + '</div>';
+    return;
+  }
+  let lastLabel = null;
+  for (const c of shown) {
+    const label = dayBucket(c.updated);
+    if (label !== lastLabel) {
+      const g = document.createElement('div'); g.className = 'groupLabel'; g.textContent = label;
+      list.appendChild(g); lastLabel = label;
+    }
+    const row = document.createElement('div');
+    row.className = 'chatItem' + (c.id === currentId ? ' active' : '');
+    const open = document.createElement('button'); open.className = 'open';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = c.title || 'Untitled';
+    open.appendChild(t);
+    open.onclick = () => openChat(c.id);
+    const acts = document.createElement('span'); acts.className = 'itemActions';
+    const ren = document.createElement('button'); ren.innerHTML = I.pencil; ren.title = 'Rename chat';
+    ren.onclick = () => {
+      const v = prompt('Rename chat:', c.title);
+      if (v !== null && v.trim()) { c.title = v.trim().slice(0, 60); saveChats(); renderList(); }
+    };
+    const del = document.createElement('button'); del.className = 'del'; del.innerHTML = I.trash; del.title = 'Delete chat';
+    del.onclick = () => {
+      if (!confirm('Delete this chat?')) return;
+      chats = chats.filter(x => x.id !== c.id); saveChats();
+      if (currentId === c.id) { currentId = null; history = []; renderMessages(); }
+      renderList();
+    };
+    acts.append(ren, del);
+    row.append(open, acts); list.appendChild(row);
+  }
+}
+function openChat(id) {
+  const c = chats.find(x => x.id === id); if (!c) return;
+  currentId = id; history = c.messages;
+  renderMessages(); renderList();
+  document.body.classList.remove('show-side');
+  $('input').focus();
+}
+$('chatSearch').addEventListener('input', renderList);
+$('toggleSide').onclick = () => {
+  if (matchMedia('(max-width:760px)').matches) document.body.classList.toggle('show-side');
+  else document.body.classList.toggle('side-closed');
+};
+
+// --- markdown-ish rendering ---
+function renderLite(text) {
+  const parts = String(text).split(/```/);
+  let html = '';
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const nl = part.indexOf('\n');
+      const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
+      const code = nl >= 0 ? part.slice(nl + 1) : part;
+      html += '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></figcaption>' +
+        '<pre><code>' + esc(code) + '</code></pre></figure>';
+    } else {
+      const lines = part.split('\n');
+      let ul = null;
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        const m = line.match(/^\s*[-*]\s+(.*)/);
+        if (m) {
+          if (!ul) { ul = ['<ul>']; }
+          ul.push('<li>' + inline(m[1]) + '</li>');
+          continue;
+        }
+        if (ul) { ul.push('</ul>'); html += ul.join(''); ul = null; }
+        if (!line.trim()) continue;
+        const h = line.match(/^(#{1,3})\s+(.*)/);
+        if (h) html += '<h4>' + inline(h[2]) + '</h4>';
+        else html += '<p>' + inline(line) + '</p>';
+      }
+      if (ul) { ul.push('</ul>'); html += ul.join(''); }
+    }
+  });
+  return html;
+  function inline(s) {
+    return esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
+}
+
+// --- message rows ---
+function addMsg(role, text, opts) {
+  opts = opts || {};
+  const row = document.createElement('div');
+  row.className = 'msgRow ' + role;
+  row._raw = text;
+  const av = document.createElement('div'); av.className = 'avatar';
+  av.innerHTML = role === 'user' ? I.user : I.mountain;
+  const main = document.createElement('div'); main.className = 'msgMain';
+  const head = document.createElement('div'); head.className = 'msgHead';
+  head.textContent = role === 'user' ? 'You' : (fields.model.value.trim() || 'Assistant');
+  const body = document.createElement('div'); body.className = 'msgBody';
+  body.innerHTML = renderLite(text);
+  if (opts.img) { const im = document.createElement('img'); im.className = 'att'; im.src = opts.img; body.appendChild(im); }
+  if (opts.vid) { const v = document.createElement('video'); v.className = 'att'; v.src = opts.vid; v.controls = true; body.appendChild(v); }
+  const acts = document.createElement('div'); acts.className = 'actions';
+  const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
+  acts.appendChild(cp);
+  const meta = document.createElement('span'); meta.className = 'meta'; acts.appendChild(meta);
+  main.append(head, body, acts);
+  row.append(av, main);
+  $('msgs').appendChild(row);
+  autoScroll();
+  refreshWelcome();
+  return row;
+}
+function addRegen(row) {
+  if (row.querySelector('.regenMsg')) return;
+  const rg = document.createElement('button'); rg.className = 'iconBtn regenMsg'; rg.title = 'Regenerate'; rg.innerHTML = I.regen;
+  rg.onclick = regenerate;
+  const meta = row.querySelector('.meta');
+  row.querySelector('.actions').insertBefore(rg, meta);
+}
+function renderMessages() {
+  const box = $('msgs'); box.innerHTML = '';
+  for (const m of history) {
+    const img = Array.isArray(m.content) ? m.content.find(p => p.type === 'image_url')?.image_url?.url : null;
+    const vid = Array.isArray(m.content) ? m.content.find(p => p.type === 'video_url')?.video_url?.url : null;
+    const row = addMsg(m.role, textOf(m.content), { img, vid });
+    if (m._reasoning && m.role === 'assistant') {
+      const th = document.createElement('details'); th.className = 'think';
+      th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
+      th.querySelector('.t').textContent = m._reasoning;
+      row.querySelector('.msgBody').prepend(th);
+    }
+    if (m._meta) row.querySelector('.meta').textContent = m._meta;
+  }
+  const lastA = [...box.querySelectorAll('.msgRow.assistant')].pop();
+  if (lastA && !aborter) addRegen(lastA);
+  refreshWelcome();
+}
+function refreshWelcome() { $('welcome').hidden = $('msgs').children.length > 0; }
+function autoScroll() {
+  const s = $('scroll');
+  if (s.scrollHeight - s.scrollTop - s.clientHeight < 140) s.scrollTop = s.scrollHeight;
+}
+
+// --- attachments ---
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0]; if (!f) return;
+  const r = new FileReader();
+  attachKind = f.type.startsWith('video/') ? 'video' : 'image';
+  r.onload = () => {
+    imageData = r.result;
+    $('previewImg').hidden = attachKind === 'video';
+    if (attachKind === 'image') $('previewImg').src = imageData;
+    $('previewName').textContent = f.name;
+    $('preview').hidden = false;
+  };
+  r.readAsDataURL(f);
+};
+function clearImg() { imageData = null; $('file').value = ''; $('preview').hidden = true; }
+$('clearImg').onclick = clearImg;
+
+// --- composer ---
+function autosize() {
+  const t = $('input');
+  t.style.height = 'auto';
+  t.style.height = Math.min(t.scrollHeight, innerHeight * 0.35) + 'px';
+}
+$('input').addEventListener('input', autosize);
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('send').onclick = send;
+$('stop').onclick = () => { if (aborter) aborter.abort(); };
+document.querySelectorAll('.pill').forEach(p => {
+  p.onclick = () => { $('input').value = p.textContent; send(); };
+});
+$('newChat').onclick = () => {
+  if (aborter) aborter.abort();
+  currentId = null; history = [];
+  renderMessages(); renderList();
+  document.body.classList.remove('show-side');
+  $('input').focus();
+};
+$('exportChat').onclick = () => {
+  if (!history.length) return;
+  const title = (chats.find(c => c.id === currentId)?.title || 'basalt-chat').replace(/[^\w-]+/g, '-').slice(0, 50);
+  const md = history.map(m => '## ' + m.role + '\n\n' + textOf(m.content)).join('\n\n---\n\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+  a.download = title + '.md'; a.click(); URL.revokeObjectURL(a.href);
+};
+
+// --- delete all ---
+$('deleteAll').onclick = () => {
+  if (!confirm('Delete ALL saved chats? This cannot be undone.')) return;
+  chats = []; saveChats();
+  currentId = null; history = [];
+  renderMessages(); renderList();
+  closeSettings();
+};
+
+// --- send + streaming ---
+function setStreaming(on) {
+  $('send').hidden = on; $('stop').hidden = !on;
+  if (on) { $('send').disabled = true; }
+}
+function send() {
+  if (aborter) return;
+  const text = $('input').value.trim();
+  if (!text && !imageData) return;
+  const img = imageData, kind = attachKind;
+  const content = img
+    ? [{ type: 'text', text: text || (kind === 'video' ? 'Describe this video.' : 'Describe this image.') },
+       kind === 'video' ? { type: 'video_url', video_url: { url: img } } : { type: 'image_url', image_url: { url: img } }]
+    : text;
+  history.push({ role: 'user', content });
+  addMsg('user', text, { img: kind === 'image' ? img : null, vid: kind === 'video' ? img : null });
+  persist();
+  $('input').value = ''; autosize(); clearImg();
+  streamReply();
+}
+function regenerate() {
+  if (aborter) return;
+  let i = history.length - 1;
+  while (i >= 0 && history[i].role !== 'user') i--;
+  if (i < 0) return;
+  history = history.slice(0, i + 1);
+  renderMessages(); renderList();
+  streamReply();
+}
+function streamReply() {
+  const row = addMsg('assistant', '');
+  const body = row.querySelector('.msgBody');
+  const think = document.createElement('details'); think.className = 'think'; think.open = true;
+  think.innerHTML = '<summary>' + I.chevR + '<span class="sumT">Thinking…</span></summary><div class="t"></div>';
+  const answer = document.createElement('div');
+  body.append(think, answer);
+  const meta = row.querySelector('.meta');
+
+  const payload = {
+    model: fields.model.value.trim(),
+    messages: history.map(m => ({ role: m.role, content: m.content })),
+    stream: true
+  };
+  const t = parseFloat(fields.tempNum.value); if (isFinite(t)) payload.temperature = t;
+  const p = parseFloat(fields.topP.value); if (isFinite(p)) payload.top_p = p;
+  if (fields.effort.value) payload.reasoning_effort = fields.effort.value;
+
+  setStreaming(true);
+  aborter = new AbortController();
+  const t0 = performance.now();
+  let out = '', reasoning = '', chunks = 0;
+
+  (async () => {
+    try {
+      const url = base() + '/chat/completions';
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify(payload),
+        signal: aborter.signal
+      });
+      if (!res.ok) {
+        const b = (await res.text()).slice(0, 2000);
+        throw new Error('HTTP ' + res.status + ' from ' + url + ': ' + b +
+          (b.trimStart().startsWith('<') ? ' — got HTML, not JSON; that port is not Basalt. Check Settings → Connection.' : ''));
+      }
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') break;
+          try {
+            const d = JSON.parse(data).choices?.[0]?.delta || {};
+            if (d.reasoning_content) { reasoning += d.reasoning_content; think.querySelector('.t').textContent = reasoning; autoScroll(); }
+            if (d.content) { out += d.content; chunks++; answer.innerHTML = renderLite(out); autoScroll(); }
+          } catch {}
+        }
+      }
+      if (!reasoning) think.remove();
+      else { think.open = false; think.querySelector('.sumT').textContent = 'Reasoning'; }
+      const secs = (performance.now() - t0) / 1000;
+      meta.textContent = '~' + (chunks / secs).toFixed(1) + ' tok/s · ' + secs.toFixed(1) + 's';
+      history.push({ role: 'assistant', content: out, _reasoning: reasoning || undefined, _meta: meta.textContent });
+      addRegen(row);
+      persist();
+    } catch (e) {
+      const stopped = e.name === 'AbortError';
+      if (out) {
+        // Keep the partial answer; note how it ended.
+        meta.textContent = stopped ? 'Stopped · partial' : 'Error';
+        history.push({ role: 'assistant', content: out, _reasoning: reasoning || undefined, _meta: meta.textContent });
+        addRegen(row);
+      } else if (stopped) {
+        think.remove();
+        meta.textContent = 'Stopped.';
+      } else {
+        think.remove();
+        answer.innerHTML = '<span class="err">' + esc('Error: ' + e.message) + '</span>' +
+          (String(e.message).includes('Failed to fetch')
+            ? '<br><span class="err">Could not reach the server, or the request was blocked by CORS. Start Basalt with --cors-origin "*" and check Settings → Connection.</span>'
+            : '');
+      }
+      persist();
+    } finally {
+      setStreaming(false); aborter = null;
+      $('input').focus();
+    }
+  })();
+}
+
+// --- copy / regenerate / code-copy via delegation ---
+$('msgs').addEventListener('click', e => {
+  const cp = e.target.closest('.copyMsg');
+  if (cp) {
+    const row = cp.closest('.msgRow');
+    navigator.clipboard.writeText(row._raw || '').then(() => {
+      cp.innerHTML = I.check;
+      setTimeout(() => { cp.innerHTML = I.copy; }, 1200);
+    });
+    return;
+  }
+  const cc = e.target.closest('.copyCode');
+  if (cc) {
+    const code = cc.closest('figure.code').querySelector('code');
+    navigator.clipboard.writeText(code.textContent).then(() => {
+      cc.textContent = 'Copied';
+      setTimeout(() => { cc.innerHTML = I.copy + ' Copy'; }, 1200);
+    });
+  }
+});
+
+// --- shortcuts ---
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('chatSearch').focus(); }
+  if (e.key === 'Escape' && !$('overlay').hidden) closeSettings();
+});
+
+// --- init ---
+applyTheme(store.get('theme', 'dark'));
+renderList();
+refreshWelcome();
+autosize();
+$('input').focus();
+</script>
+</body>
+</html>
