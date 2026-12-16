@@ -308,9 +308,9 @@ function renderLite(text) {
       const nl = part.indexOf('\n');
       const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
       const code = nl >= 0 ? part.slice(nl + 1) : part;
-      // HTML blocks also get a Preview button: the generated page renders
-      // inline in a sandboxed iframe (see the click delegation below).
-      const preview = lang.toLowerCase() === 'html'
+      // html/md/text blocks get a Preview button: the content renders in
+      // the sandboxed artifacts panel (see the click delegation below).
+      const preview = previewKind(lang)
         ? '<button type="button" class="previewCode">Preview</button>' : '';
       html += '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
         '<span class="codeBtns">' + preview +
@@ -629,6 +629,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           finishThinking(think, reasoning);
           addRegen(row);
           pushAssistant(out, reasoning, meta.textContent);
+          maybeAutoPreview(out); // full artifacts open the panel by themselves
         } else if (curEvent === 'error') {
           gotError = true;
           const msg = d.message || 'Unknown error';
@@ -706,12 +707,10 @@ $('msgs').addEventListener('click', e => {
     // Sandboxed with allow-scripts only (no allow-same-origin): the
     // generated page gets an opaque origin and cannot touch this UI,
     // its storage, or its API.
-    const code = pv.closest('figure.code').querySelector('code').textContent;
-    const panel = $('previewPanel');
-    if (!panel.hidden && panel._code === code) { closePreview(); return; }
-    panel._code = code;
-    $('previewFrame').srcdoc = code;
-    panel.hidden = false;
+    const fig = pv.closest('figure.code');
+    const code = fig.querySelector('code').textContent;
+    const kind = previewKind(fig.querySelector('figcaption span').textContent);
+    openPreview(kind, code);
   }
 });
 
@@ -722,6 +721,73 @@ function closePreview() {
   $('previewFrame').srcdoc = ''; // stop scripts/animations in the preview
 }
 $('closePreview').onclick = closePreview;
+
+// --- preview kinds and auto-open ---------------------------------------------
+// html renders as-is in the sandboxed frame; md renders through renderLite
+// (everything escaped, so no raw HTML can escape) into a minimal document;
+// text shows verbatim in a <pre>. All three ride the same iframe so the
+// opaque-origin sandbox protects every kind alike.
+function previewKind(lang) {
+  const l = (lang || '').toLowerCase();
+  if (l === 'html') return 'html';
+  if (l === 'md' || l === 'markdown') return 'md';
+  if (l === 'text' || l === 'txt' || l === 'plaintext') return 'text';
+  return null;
+}
+
+const MD_STYLE = '<style>body{font:14px/1.6 system-ui,sans-serif;margin:16px}' +
+  'h4{margin:14px 0 6px}code{background:#eee;padding:1px 4px;border-radius:4px}' +
+  'pre{background:#f4f4f4;padding:10px;border-radius:8px;overflow:auto}' +
+  'ul{margin:6px 0;padding-left:22px}</style>';
+
+function previewDoc(kind, code) {
+  const head = '<!doctype html><html><head><meta charset="utf-8">';
+  if (kind === 'html') return code;
+  if (kind === 'md') {
+    return head + MD_STYLE + '</head><body>' + renderLite(code) + '</body></html>';
+  }
+  return head + '<style>body{font:13px/1.5 ui-monospace,monospace;margin:0;' +
+    'padding:14px;white-space:pre-wrap;word-break:break-word}</style>' +
+    '</head><body>' + esc(code) + '</body></html>';
+}
+
+function openPreview(kind, code) {
+  const panel = $('previewPanel');
+  if (!panel.hidden && panel._code === code) { closePreview(); return; }
+  panel._code = code;
+  $('pTitle').textContent = kind === 'html' ? 'HTML preview'
+    : kind === 'md' ? 'Markdown preview' : 'Text preview';
+  $('previewFrame').srcdoc = previewDoc(kind, code);
+  panel.hidden = false;
+}
+
+// A finished reply auto-opens the panel only when a block looks like a
+// *complete* artifact: a full HTML document, or a md/text block long enough
+// to be a document rather than a snippet. This hook runs on stream
+// completion only, so reopening an old chat never yanks the panel open.
+const AUTO_DOC_MIN_LINES = 10;
+
+function firstArtifactBlock(text) {
+  const parts = String(text).split(/```/);
+  for (let i = 1; i < parts.length; i += 2) {
+    const nl = parts[i].indexOf('\n');
+    const lang = (nl >= 0 ? parts[i].slice(0, nl).trim() : '').toLowerCase();
+    const code = nl >= 0 ? parts[i].slice(nl + 1) : parts[i];
+    const kind = previewKind(lang);
+    if (!kind) continue;
+    if (kind === 'html') {
+      if (/<!doctype\s+html|<html[\s>]/i.test(code)) return { kind, code };
+      continue; // small html snippet: button only
+    }
+    if (code.split('\n').length >= AUTO_DOC_MIN_LINES) return { kind, code };
+  }
+  return null;
+}
+
+function maybeAutoPreview(text) {
+  const a = firstArtifactBlock(text);
+  if (a) openPreview(a.kind, a.code);
+}
 
 // --- shortcuts ---------------------------------------------------------------------
 window.addEventListener('keydown', e => {
