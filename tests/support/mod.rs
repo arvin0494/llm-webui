@@ -256,6 +256,18 @@ pub async fn spawn_mock_searxng(status: u16, json_body: &'static str) -> String 
                 )
                     .into_response()
             }),
+        )
+        // A real image for the /api/image proxy tests: SVG is text (no
+        // encoder needed) and passes the proxy's image/* content-type gate.
+        .route(
+            "/thumb.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'></svg>",
+                )
+                    .into_response()
+            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock searxng");
     let port = listener.local_addr().expect("mock addr").port();
