@@ -701,26 +701,33 @@ $('msgs').addEventListener('click', e => {
   }
   const pv = e.target.closest('.previewCode');
   if (pv) {
-    const fig = pv.closest('figure.code');
-    const existing = fig.querySelector('iframe.htmlPreview');
-    if (existing) { existing.remove(); fig.classList.remove('previewing'); pv.textContent = 'Preview'; return; }
-    // Render the model's HTML in a sandboxed iframe: scripts may run (so
-    // interactive mockups work) but without allow-same-origin the page gets
-    // an opaque origin and cannot touch this UI, its storage, or its API.
-    const frame = document.createElement('iframe');
-    frame.className = 'htmlPreview';
-    frame.setAttribute('sandbox', 'allow-scripts');
-    frame.srcdoc = fig.querySelector('code').textContent;
-    fig.appendChild(frame);
-    fig.classList.add('previewing'); // CSS lays code and preview side by side
-    pv.textContent = 'Hide preview';
+    // Artifacts-style: render in the right-hand panel, not inside the
+    // message, so the chat and composer stay usable beside the page.
+    // Sandboxed with allow-scripts only (no allow-same-origin): the
+    // generated page gets an opaque origin and cannot touch this UI,
+    // its storage, or its API.
+    const code = pv.closest('figure.code').querySelector('code').textContent;
+    const panel = $('previewPanel');
+    if (!panel.hidden && panel._code === code) { closePreview(); return; }
+    panel._code = code;
+    $('previewFrame').srcdoc = code;
+    panel.hidden = false;
   }
 });
+
+function closePreview() {
+  const panel = $('previewPanel');
+  panel.hidden = true;
+  panel._code = null;
+  $('previewFrame').srcdoc = ''; // stop scripts/animations in the preview
+}
+$('closePreview').onclick = closePreview;
 
 // --- shortcuts ---------------------------------------------------------------------
 window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('chatSearch').focus(); }
   if (e.key === 'Escape' && !$('overlay').hidden) closeSettings();
+  else if (e.key === 'Escape' && !$('previewPanel').hidden) closePreview();
 });
 
 // --- init ----------------------------------------------------------------------------

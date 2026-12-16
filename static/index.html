@@ -67,6 +67,17 @@
   </div>
 </div>
 
+<!-- Artifacts-style preview panel: opens on the right when an html code
+     block's Preview button is clicked; the chat stays usable beside it. -->
+<section id="previewPanel" hidden>
+  <div class="pHead">
+    <span class="pTitle">Preview</span>
+    <div class="spacer"></div>
+    <button id="closePreview" class="iconBtn" title="Close preview" aria-label="Close preview">&times;</button>
+  </div>
+  <iframe id="previewFrame" sandbox="allow-scripts" title="HTML preview"></iframe>
+</section>
+
 <div id="overlay" hidden>
   <div id="modal" role="dialog" aria-modal="true" aria-labelledby="setTitle">
     <div class="mHead">
