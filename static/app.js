@@ -495,7 +495,22 @@ async function send() {
   const row = addMsg('user', text);
   for (const s of staged) addMedia(row, s.kind, s.url);
   currentChat.messages.push({ role: 'user', content: text });
-  await streamCompletion(text, false, ids);
+  // The user row is committed the moment it renders, so clear the preview
+  // strip now: the upstream can take a long time before it starts streaming
+  // (e.g. video encoding), and the strip must not linger above the composer
+  // during the whole "Thinking…" phase. Keep the list so a pre-stream
+  // rejection can put it back for a retry.
+  const sentStaged = staged;
+  staged = [];
+  renderPreview();
+  const failedPreStream = await streamCompletion(text, false, ids);
+  if (failedPreStream) {
+    // Nothing was streamed: the server never linked these ids, so restore
+    // the preview for a retry. Mid-stream SSE errors never land here — by
+    // then the server already owns the attachments.
+    staged = sentStaged;
+    renderPreview();
+  }
   await refreshList(); // the title may have been auto-set server-side
 }
 
@@ -530,6 +545,13 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
   setStreaming(true);
   aborter = new AbortController();
   let out = '', reasoning = '', gotDone = false, gotError = false;
+  // True once the response headers arrived: streaming began and the server
+  // has linked the attachments. Anything that fails before this point is a
+  // pre-stream rejection.
+  let streamStarted = false;
+  // Set when the send died before streaming and was not aborted; the caller
+  // uses it to decide whether the staged preview may come back.
+  let preStreamFailure = false;
 
   try {
     const res = await fetch('/api/chats/' + currentId + '/completions', {
@@ -544,9 +566,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
       try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
       throw new Error(msg);
     }
-    // The send started: drop the staged ids (the server linked them now).
-    if (!regenerate) { staged = []; renderPreview(); }
-    // SSE loop: buffer-split on \n, track the event name, dispatch on data:.
+    streamStarted = true;    // SSE loop: buffer-split on \n, track the event name, dispatch on data:.
     // Malformed JSON lines are skipped — one weird server line never kills
     // the stream, and nothing here throws unhandled.
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -606,6 +626,9 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
     }
   } catch (e) {
     const stopped = e.name === 'AbortError';
+    // A failure before the stream opened (and not an abort) means the server
+    // never linked the attachments: signal the caller to restore the preview.
+    if (!stopped && !streamStarted) preStreamFailure = true;
     if (stopped) {
       // The server persists whatever arrived with "Stopped" meta; mirror it.
       if (out) {
@@ -626,6 +649,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
     aborter = null;
     $('input').focus();
   }
+  return preStreamFailure;
 }
 
 // --- copy / regenerate / code-copy via delegation ---------------------------------
