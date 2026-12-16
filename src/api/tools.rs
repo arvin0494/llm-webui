@@ -7,6 +7,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use base64::Engine;
 use serde_json::{json, Value};
 
 /// Hard caps so one tool result cannot eat the context window.
@@ -35,7 +36,7 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "fetch_url",
-                "description": "Fetch a web page and return its text. Use to read a result from web_search in full.",
+                "description": "Fetch a web page and return its text, or fetch an image URL and see the image. Use to read a result from web_search in full, or to look at an image the user linked.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -70,11 +71,14 @@ pub fn detail(name: &str, args: &Value) -> String {
 pub struct ToolOutput {
     pub text: String,
     pub images: Vec<Value>,
+    /// A fetched image as a data URL; completions appends it as an
+    /// image_url part so a vision model actually sees it.
+    pub fetched_image: Option<String>,
 }
 
 impl ToolOutput {
     fn text_only(text: String) -> Self {
-        ToolOutput { text, images: Vec::new() }
+        ToolOutput { text, images: Vec::new(), fetched_image: None }
     }
 }
 
@@ -99,7 +103,7 @@ pub async fn execute(
             if url.is_empty() {
                 return ToolOutput::text_only("error: fetch_url needs a url".into());
             }
-            ToolOutput::text_only(fetch_url(searxng_url, url).await)
+            fetch_url(searxng_url, url).await
         }
         other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
@@ -164,7 +168,7 @@ async fn web_search(http: &reqwest::Client, searxng_url: &str, query: &str) -> T
         }
         text = cap_chars(text, SEARCH_CAP + 2000);
     }
-    ToolOutput { text, images }
+    ToolOutput { text, images, fetched_image: None }
 }
 
 /// Thumbnails from SearXNG results: {title, url (source page), thumb}.
@@ -232,13 +236,13 @@ fn format_results(body: &Value) -> String {
     cap_chars(out.trim_end().to_string(), SEARCH_CAP)
 }
 
-async fn fetch_url(searxng_url: &str, raw: &str) -> String {
+async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
     let url = match reqwest::Url::parse(raw) {
         Ok(u) => u,
-        Err(e) => return format!("error: invalid url: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: invalid url: {e}")),
     };
     if !matches!(url.scheme(), "http" | "https") {
-        return "error: only http/https urls can be fetched".to_string();
+        return ToolOutput::text_only("error: only http/https urls can be fetched".into());
     }
     // SSRF guard: the model must not reach LAN/loopback services through
     // this tool. The one exception is the configured SearXNG origin itself
@@ -248,7 +252,7 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> String {
     let allowed_origin = reqwest::Url::parse(searxng_url.trim()).ok().map(|u| origin(&u));
     if Some(&origin(&url)) != allowed_origin.as_ref() {
         if let Err(msg) = check_public_host(&url).await {
-            return format!("error: {msg}");
+            return ToolOutput::text_only(format!("error: {msg}"));
         }
     }
     // No redirects: a public URL must not bounce the fetch onto the LAN.
@@ -259,11 +263,11 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> String {
         .build()
     {
         Ok(c) => c,
-        Err(e) => return format!("error: cannot build fetch client: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: cannot build fetch client: {e}")),
     };
     let resp = match client.get(url.clone()).send().await {
         Ok(r) => r,
-        Err(e) => return format!("error: fetch failed: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: fetch failed: {e}")),
     };
     let status = resp.status();
     if status.is_redirection() {
@@ -272,20 +276,59 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> String {
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        return format!("error: page redirects to {loc}; fetch that url directly");
+        return ToolOutput::text_only(format!("error: page redirects to {loc}; fetch that url directly"));
     }
     if !status.is_success() {
-        return format!("error: fetch returned HTTP {}", status.as_u16());
+        return ToolOutput::text_only(format!("error: fetch returned HTTP {}", status.as_u16()));
+    }
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if ctype.starts_with("image/") {
+        // Hand the bytes to the model as a vision part instead of dumping
+        // binary into the tool text (which reads as garbage to it).
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return ToolOutput::text_only(format!("error: reading image failed: {e}")),
+        };
+        if bytes.len() > 8 * 1024 * 1024 {
+            return ToolOutput::text_only("error: image is larger than 8 MB".into());
+        }
+        let data_url = format!(
+            "data:{ctype};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        return ToolOutput {
+            text: format!("Fetched image from {raw}; it is attached in the next message — describe or use what you see in it."),
+            images: vec![json!({ "title": raw, "url": raw, "thumb": raw, "img": raw })],
+            fetched_image: Some(data_url),
+        };
+    }
+    if !(ctype.is_empty()
+        || ctype.starts_with("text/")
+        || ctype.contains("json")
+        || ctype.contains("xml"))
+    {
+        return ToolOutput::text_only(format!(
+            "error: {ctype} content cannot be read as text or image"
+        ));
     }
     let text = match resp.text().await {
         Ok(t) => t,
-        Err(e) => return format!("error: reading page failed: {e}"),
+        Err(e) => return ToolOutput::text_only(format!("error: reading page failed: {e}")),
     };
     let stripped = strip_html(&text);
     if stripped.is_empty() {
-        return "error: page had no readable text".to_string();
+        return ToolOutput::text_only("error: page had no readable text".into());
     }
-    cap_chars(stripped, FETCH_CAP)
+    ToolOutput::text_only(cap_chars(stripped, FETCH_CAP))
 }
 
 /// Scheme + host + effective port: one exact origin, used to decide whether

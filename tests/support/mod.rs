@@ -248,23 +248,21 @@ pub async fn spawn_mock_searxng(status: u16, json_body: &'static str) -> String 
             }),
         )
         .route(
+            "/img",
+            get(|| async {
+                (
+                    [("content-type", "image/jpeg")],
+                    vec![0xff_u8, 0xd8, 0xff, 0xe0, 1, 2, 3],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
             "/page",
             get(|| async {
                 (
                     [("content-type", "text/html")],
                     "<html><body><h1>Page title</h1><script>x()</script><p>Readable text here.</p></body></html>",
-                )
-                    .into_response()
-            }),
-        )
-        // A real image for the /api/image proxy tests: SVG is text (no
-        // encoder needed) and passes the proxy's image/* content-type gate.
-        .route(
-            "/thumb.svg",
-            get(|| async {
-                (
-                    [("content-type", "image/svg+xml")],
-                    "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'></svg>",
                 )
                     .into_response()
             }),

@@ -329,11 +329,23 @@ impl Relay {
             self.queue
                 .push_back(tool_event(&call.name, &detail, status, &output.images));
             let result = output.text;
+            let fetched_image = output.fetched_image;
             self.messages.push(json!({
                 "role": "tool",
                 "tool_call_id": if call.id.is_empty() { format!("call_{i}") } else { call.id.clone() },
                 "content": result,
             }));
+            if let Some(data_url) = fetched_image {
+                // Vision part rides in a user message: tool-role content is
+                // text-only on most servers, image_url in user turns is not.
+                self.messages.push(json!({
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "[image fetched by fetch_url]" },
+                        { "type": "image_url", "image_url": { "url": data_url } },
+                    ],
+                }));
+            }
         }
 
         // Next round. After MAX_TOOL_ROUNDS executions the model must answer
