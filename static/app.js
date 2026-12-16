@@ -1,0 +1,545 @@
+'use strict';
+// llm-webui frontend. Every LLM call and all persistence go through our own
+// server (the browser never talks to the LLM server directly — no CORS, the
+// API key stays server-side). Ported from the prototype (llm-webui.html):
+// localStorage is replaced by the SQLite-backed API.
+
+const $ = id => document.getElementById(id);
+
+// --- API layer -----------------------------------------------------------
+async function api(method, path, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) {
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opt);
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
+    throw new Error(msg);
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+// --- icons (inline, stroke = currentColor) ---
+const S = (inner, w) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (w || 1.8) + '" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>';
+const I = {
+  menu: S('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+  plus: S('<path d="M12 5v14M5 12h14"/>'),
+  search: S('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>', 1.7),
+  pencil: S('<path d="M4 20h4L20 8l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>', 1.6),
+  x: S('<path d="M6 6l12 12M18 6 6 18"/>'),
+  trash: S('<path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13"/>', 1.6),
+  sliders: S('<path d="M4 8h9M19 8h1M4 16h4M14 16h6"/><circle cx="16" cy="8" r="2.4"/><circle cx="11" cy="16" r="2.4"/>', 1.6),
+  download: S('<path d="M12 4v11m0 0 4-4m-4 4-4-4M4 19h16"/>', 1.7),
+  user: S('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.4-3 4-4.5 7-4.5s5.6 1.5 7 4.5"/>', 1.6),
+  mountain: S('<path d="M3 19 9.5 6.5l4 7L16 10l5 9H3Z"/>', 1.7),
+  arrowUp: S('<path d="M12 19V5m0 0-6 6m6-6 6 6"/>', 2),
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>',
+  copy: S('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>', 1.6),
+  check: S('<path d="m5 13 4 4L19 7"/>', 2),
+  regen: S('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>', 1.7),
+  chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
+  chevD: S('<path d="m6 9 6 6 6-6"/>', 2)
+};
+
+// static icons
+$('brandIcon').innerHTML = I.mountain;
+$('logoIcon').innerHTML = I.mountain;
+$('newChatIcon').innerHTML = I.plus;
+$('searchIcon').innerHTML = I.search;
+$('userIcon').innerHTML = I.user;
+$('toggleSide').innerHTML = I.menu;
+$('chevIcon').innerHTML = I.chevD;
+$('exportChat').innerHTML = I.download;
+$('attach').innerHTML = I.plus;
+$('send').innerHTML = I.arrowUp;
+$('stop').innerHTML = I.stop;
+$('clearImg').innerHTML = I.x;
+$('closeModal').innerHTML = I.x;
+$('settingsBtn').innerHTML = I.sliders;
+
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+// --- state -----------------------------------------------------------------
+let chats = [];          // sidebar rows from the server
+let currentId = null;    // open chat id (null = welcome screen)
+let currentChat = null;  // open chat detail incl. working messages array
+let aborter = null;      // AbortController while a stream is in flight
+
+// --- settings modal ----------------------------------------------------------
+function openSettings() { $('overlay').hidden = false; $('sBaseUrl').focus(); }
+function closeSettings() { $('overlay').hidden = true; }
+$('settingsBtn').onclick = openSettings;
+$('closeModal').onclick = closeSettings;
+$('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
+
+// The real server probe lands with the settings backend; the browser must
+// never call the LLM server directly (CORS + key exposure).
+$('checkSrv').onclick = () => {
+  $('srvStatus').innerHTML = '<span class="err">Server check arrives with the settings backend.</span>';
+};
+
+// temperature slider <-> number box sync (values are saved with task 6)
+$('sTemp').addEventListener('input', () => { $('sTempNum').value = $('sTemp').value; });
+$('sTempNum').addEventListener('change', () => { $('sTemp').value = $('sTempNum').value; });
+
+// --- sidebar: server-backed list with date grouping --------------------------
+function dayBucket(ts) {
+  const startOf = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = (startOf(new Date()) - startOf(new Date(ts))) / 86400000;
+  if (diff <= 0) return 'Today';
+  if (diff <= 1) return 'Yesterday';
+  if (diff <= 7) return 'Previous 7 Days';
+  if (diff <= 30) return 'Previous 30 Days';
+  return 'Older';
+}
+
+let searchTimer = null;
+$('chatSearch').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refreshList, 200); // debounce: search is server-side
+});
+
+async function refreshList() {
+  try {
+    const q = $('chatSearch').value.trim();
+    chats = await api('GET', '/api/chats?q=' + encodeURIComponent(q));
+    // Keep the open chat's title in sync (auto-title happens server-side).
+    if (currentChat) {
+      const me = chats.find(c => c.id === currentId);
+      if (me) currentChat.title = me.title;
+    }
+  } catch (e) {
+    $('chatList').innerHTML = '<div class="emptySide err">Could not load chats: ' + esc(e.message) + '</div>';
+    return;
+  }
+  renderList();
+}
+
+function renderList() {
+  const list = $('chatList');
+  list.innerHTML = '';
+  const q = $('chatSearch').value.trim().toLowerCase();
+  if (!chats.length) {
+    list.innerHTML = '<div class="emptySide">' + (q ? 'No chats match "' + esc(q) + '".' : 'No chats yet. Start one below.') + '</div>';
+    return;
+  }
+  let lastLabel = null;
+  for (const c of chats) {
+    const label = dayBucket(c.updated_at);
+    if (label !== lastLabel) {
+      const g = document.createElement('div'); g.className = 'groupLabel'; g.textContent = label;
+      list.appendChild(g); lastLabel = label;
+    }
+    const row = document.createElement('div');
+    row.className = 'chatItem' + (c.id === currentId ? ' active' : '');
+    const open = document.createElement('button'); open.className = 'open';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = c.title || 'Untitled';
+    open.appendChild(t);
+    open.onclick = () => openChat(c.id);
+    const acts = document.createElement('span'); acts.className = 'itemActions';
+    const ren = document.createElement('button'); ren.innerHTML = I.pencil; ren.title = 'Rename chat';
+    ren.onclick = async () => {
+      const v = prompt('Rename chat:', c.title);
+      if (v === null || !v.trim()) return;
+      try { await api('PATCH', '/api/chats/' + c.id, { title: v.trim() }); }
+      catch (e) { alert('Rename failed: ' + e.message); }
+      refreshList();
+    };
+    const del = document.createElement('button'); del.className = 'del'; del.innerHTML = I.trash; del.title = 'Delete chat';
+    del.onclick = async () => {
+      if (!confirm('Delete this chat?')) return;
+      try { await api('DELETE', '/api/chats/' + c.id); }
+      catch (e) { alert('Delete failed: ' + e.message); }
+      if (currentId === c.id) {
+        currentId = null; currentChat = null;
+        $('msgs').innerHTML = ''; refreshWelcome();
+      }
+      refreshList();
+    };
+    acts.append(ren, del);
+    row.append(open, acts); list.appendChild(row);
+  }
+}
+
+async function openChat(id) {
+  let detail;
+  try { detail = await api('GET', '/api/chats/' + id); }
+  catch (e) { alert('Could not open chat: ' + e.message); return; }
+  currentId = id;
+  currentChat = detail;
+  $('model').value = detail.model || '';
+  $('wModel').textContent = detail.model || '—';
+  renderMessages(detail.messages);
+  renderList();
+  document.body.classList.remove('show-side');
+  $('input').focus();
+}
+
+$('newChat').onclick = async () => {
+  if (aborter) aborter.abort();
+  try {
+    const chat = await api('POST', '/api/chats', { model: $('model').value.trim() });
+    await refreshList();
+    await openChat(chat.id);
+  } catch (e) { alert('Could not create chat: ' + e.message); }
+};
+
+$('toggleSide').onclick = () => {
+  if (matchMedia('(max-width:760px)').matches) document.body.classList.toggle('show-side');
+  else document.body.classList.toggle('side-closed');
+};
+
+// --- markdown-ish rendering (ported) ----------------------------------------
+function renderLite(text) {
+  const parts = String(text).split(/```/);
+  let html = '';
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const nl = part.indexOf('\n');
+      const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
+      const code = nl >= 0 ? part.slice(nl + 1) : part;
+      html += '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></figcaption>' +
+        '<pre><code>' + esc(code) + '</code></pre></figure>';
+    } else {
+      const lines = part.split('\n');
+      let ul = null;
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        const m = line.match(/^\s*[-*]\s+(.*)/);
+        if (m) {
+          if (!ul) { ul = ['<ul>']; }
+          ul.push('<li>' + inline(m[1]) + '</li>');
+          continue;
+        }
+        if (ul) { ul.push('</ul>'); html += ul.join(''); ul = null; }
+        if (!line.trim()) continue;
+        const h = line.match(/^(#{1,3})\s+(.*)/);
+        if (h) html += '<h4>' + inline(h[2]) + '</h4>';
+        else html += '<p>' + inline(line) + '</p>';
+      }
+      if (ul) { ul.push('</ul>'); html += ul.join(''); }
+    }
+  });
+  return html;
+  function inline(s) {
+    return esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
+}
+
+// --- message rows -----------------------------------------------------------
+function addMsg(role, text, opts) {
+  opts = opts || {};
+  const row = document.createElement('div');
+  row.className = 'msgRow ' + role;
+  row._raw = text;
+  const av = document.createElement('div'); av.className = 'avatar';
+  av.innerHTML = role === 'user' ? I.user : I.mountain;
+  const main = document.createElement('div'); main.className = 'msgMain';
+  const head = document.createElement('div'); head.className = 'msgHead';
+  head.textContent = role === 'user' ? 'You' : ($('model').value.trim() || 'Assistant');
+  const body = document.createElement('div'); body.className = 'msgBody';
+  body.innerHTML = renderLite(text);
+  if (opts.img) { const im = document.createElement('img'); im.className = 'att'; im.src = opts.img; body.appendChild(im); }
+  if (opts.vid) { const v = document.createElement('video'); v.className = 'att'; v.src = opts.vid; v.controls = true; body.appendChild(v); }
+  const acts = document.createElement('div'); acts.className = 'actions';
+  const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
+  acts.appendChild(cp);
+  const meta = document.createElement('span'); meta.className = 'meta'; acts.appendChild(meta);
+  main.append(head, body, acts);
+  row.append(av, main);
+  $('msgs').appendChild(row);
+  autoScroll();
+  refreshWelcome();
+  return row;
+}
+function addRegen(row) {
+  if (row.querySelector('.regenMsg')) return;
+  const rg = document.createElement('button'); rg.className = 'iconBtn regenMsg'; rg.title = 'Regenerate'; rg.innerHTML = I.regen;
+  rg.onclick = regenerate;
+  const meta = row.querySelector('.meta');
+  row.querySelector('.actions').insertBefore(rg, meta);
+}
+function renderMessages(msgs) {
+  const box = $('msgs'); box.innerHTML = '';
+  for (const m of msgs) {
+    // Attachment media (image/video rows) arrives with task 5's upload API.
+    const row = addMsg(m.role, m.content || '');
+    if (m.reasoning && m.role === 'assistant') {
+      const th = document.createElement('details'); th.className = 'think';
+      th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
+      th.querySelector('.t').textContent = m.reasoning;
+      row.querySelector('.msgBody').prepend(th);
+    }
+    if (m.meta) row.querySelector('.meta').textContent = m.meta;
+  }
+  const lastA = [...box.querySelectorAll('.msgRow.assistant')].pop();
+  if (lastA && !aborter) addRegen(lastA);
+  refreshWelcome();
+}
+function refreshWelcome() { $('welcome').hidden = $('msgs').children.length > 0; }
+function autoScroll() {
+  const s = $('scroll');
+  if (s.scrollHeight - s.scrollTop - s.clientHeight < 140) s.scrollTop = s.scrollHeight;
+}
+
+// Thinking block lifecycle: open while streaming; collapsed ("Reasoning") or
+// removed once the answer is final — matching how a saved message re-renders.
+function finishThinking(think, reasoning) {
+  if (!reasoning) think.remove();
+  else { think.open = false; think.querySelector('.sumT').textContent = 'Reasoning'; }
+}
+
+// --- export / delete-all ------------------------------------------------------
+$('exportChat').onclick = () => {
+  if (!currentChat || !currentChat.messages.length) return;
+  const title = (currentChat.title || 'llm-webui-chat').replace(/[^\w-]+/g, '-').slice(0, 50);
+  const md = currentChat.messages
+    .filter(m => m.role === 'user' || m.role === 'assistant')
+    .map(m => '## ' + m.role + '\n\n' + (m.content || ''))
+    .join('\n\n---\n\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+  a.download = title + '.md'; a.click(); URL.revokeObjectURL(a.href);
+};
+
+$('deleteAll').onclick = async () => {
+  if (!confirm('Delete ALL chats? This cannot be undone.')) return;
+  try {
+    for (const c of chats) await api('DELETE', '/api/chats/' + c.id);
+  } catch (e) { alert('Delete failed: ' + e.message); }
+  currentId = null; currentChat = null;
+  $('msgs').innerHTML = ''; refreshWelcome();
+  refreshList();
+  closeSettings();
+};
+
+// --- attachments (preview is client-side for now; uploads land in task 5) ----
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    const isVideo = f.type.startsWith('video/');
+    $('previewImg').hidden = isVideo;
+    if (!isVideo) $('previewImg').src = r.result;
+    $('previewName').textContent = f.name;
+    $('preview').hidden = false;
+  };
+  r.readAsDataURL(f);
+};
+$('clearImg').onclick = () => { $('file').value = ''; $('preview').hidden = true; };
+
+// --- composer ------------------------------------------------------------------
+function autosize() {
+  const t = $('input');
+  t.style.height = 'auto';
+  t.style.height = Math.min(t.scrollHeight, innerHeight * 0.35) + 'px';
+}
+$('input').addEventListener('input', autosize);
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('send').onclick = send;
+$('stop').onclick = () => { if (aborter) aborter.abort(); };
+document.querySelectorAll('.pill').forEach(p => {
+  p.onclick = () => { $('input').value = p.textContent; send(); };
+});
+$('model').addEventListener('input', () => { $('wModel').textContent = $('model').value.trim() || '—'; });
+
+// --- send + streaming -------------------------------------------------------------
+function setStreaming(on) {
+  $('send').hidden = on; $('stop').hidden = !on;
+  // Re-enable on the way down — the prototype left `disabled` stuck true
+  // after the first stream, silently killing the send button.
+  $('send').disabled = on;
+}
+
+async function send() {
+  if (aborter) return;
+  const text = $('input').value.trim();
+  if (!text) return; // task 5: attachment-only sends arrive with the upload API
+  if (!$('model').value.trim()) {
+    alert('Set a model in the header first — the LLM server needs one.');
+    return;
+  }
+  if (currentId === null) {
+    try {
+      const chat = await api('POST', '/api/chats', { model: $('model').value.trim() });
+      currentId = chat.id;
+      currentChat = { ...chat, messages: [] };
+      await refreshList();
+    } catch (e) { alert('Could not create chat: ' + e.message); return; }
+  }
+  $('input').value = ''; autosize();
+  addMsg('user', text);
+  currentChat.messages.push({ role: 'user', content: text });
+  await streamCompletion(text, false);
+  await refreshList(); // the title may have been auto-set server-side
+}
+
+function regenerate() {
+  if (aborter || currentId === null) return;
+  const rows = [...$('msgs').children];
+  let lastUser = -1;
+  rows.forEach((r, i) => { if (r.classList.contains('user')) lastUser = i; });
+  if (lastUser < 0) return;
+  const lastUserText = rows[lastUser]._raw || '';
+  // Clear everything after the last user message, client-side and in state;
+  // the server truncates its own rows after the last user message too.
+  for (let i = rows.length - 1; i > lastUser; i--) rows[i].remove();
+  if (currentChat) currentChat.messages = currentChat.messages.slice(0, lastUser + 1);
+  streamCompletion(lastUserText, true);
+}
+
+function pushAssistant(content, reasoning, meta) {
+  if (!currentChat) return;
+  currentChat.messages.push({ role: 'assistant', content, reasoning: reasoning || null, meta: meta || null });
+}
+
+async function streamCompletion(userText, regenerate) {
+  const row = addMsg('assistant', '');
+  const body = row.querySelector('.msgBody');
+  const think = document.createElement('details'); think.className = 'think'; think.open = true;
+  think.innerHTML = '<summary>' + I.chevR + '<span class="sumT">Thinking…</span></summary><div class="t"></div>';
+  const answer = document.createElement('div');
+  body.append(think, answer);
+  const meta = row.querySelector('.meta');
+
+  setStreaming(true);
+  aborter = new AbortController();
+  let out = '', reasoning = '', gotDone = false, gotError = false;
+
+  try {
+    const res = await fetch('/api/chats/' + currentId + '/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate }),
+      signal: aborter.signal,
+    });
+    if (!res.ok) {
+      // Pre-stream rejection (e.g. unknown chat): JSON {error}, not SSE.
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    // SSE loop: buffer-split on \n, track the event name, dispatch on data:.
+    // Malformed JSON lines are skipped — one weird server line never kills
+    // the stream, and nothing here throws unhandled.
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '', curEvent = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop(); // keep the incomplete trailing line for the next chunk
+      for (const line of lines) {
+        if (line.startsWith('event:')) { curEvent = line.slice(6).trim(); continue; }
+        if (!line.startsWith('data:')) continue; // blank lines and comments: ignored
+        const data = line.slice(5).trim();
+        let d;
+        try { d = JSON.parse(data); } catch { continue; }
+        if (curEvent === 'delta') {
+          if (d.reasoning) {
+            reasoning += d.reasoning;
+            think.querySelector('.t').textContent = reasoning;
+            autoScroll();
+          }
+          if (d.content) {
+            out += d.content;
+            answer.innerHTML = renderLite(out);
+            autoScroll();
+          }
+        } else if (curEvent === 'done') {
+          gotDone = true;
+          const tokens = d.tokens || 0, secs = d.seconds || 0;
+          const tokps = secs > 0 ? tokens / secs : tokens;
+          meta.textContent = '~' + tokps.toFixed(1) + ' tok/s · ' + secs.toFixed(1) + 's';
+          finishThinking(think, reasoning);
+          addRegen(row);
+          pushAssistant(out, reasoning, meta.textContent);
+        } else if (curEvent === 'error') {
+          gotError = true;
+          const msg = d.message || 'Unknown error';
+          finishThinking(think, reasoning);
+          if (out) {
+            // Partial arrived before the failure; the server kept it.
+            answer.innerHTML = renderLite(out) + '<div class="err">' + esc(msg) + '</div>';
+            meta.textContent = 'Interrupted';
+            addRegen(row);
+            pushAssistant(out, reasoning, 'Interrupted');
+          } else {
+            answer.innerHTML = '<span class="err">' + esc(msg) + '</span>';
+          }
+        }
+      }
+    }
+    if (!gotDone && !gotError) {
+      // The connection cut without a terminal event (server died mid-stream).
+      finishThinking(think, reasoning);
+      answer.innerHTML = (out ? renderLite(out) : '') + '<div class="err">Stream ended unexpectedly.</div>';
+      if (out) { addRegen(row); pushAssistant(out, reasoning, 'Interrupted'); }
+    }
+  } catch (e) {
+    const stopped = e.name === 'AbortError';
+    if (stopped) {
+      // The server persists whatever arrived with "Stopped" meta; mirror it.
+      if (out) {
+        finishThinking(think, reasoning);
+        meta.textContent = 'Stopped';
+        addRegen(row);
+        pushAssistant(out, reasoning, 'Stopped');
+      } else {
+        // Nothing arrived: the server kept no row either — drop the empty row.
+        row.remove();
+      }
+    } else {
+      finishThinking(think, reasoning);
+      answer.innerHTML = '<span class="err">' + esc(e.message || String(e)) + '</span>';
+    }
+  } finally {
+    setStreaming(false);
+    aborter = null;
+    $('input').focus();
+  }
+}
+
+// --- copy / regenerate / code-copy via delegation ---------------------------------
+$('msgs').addEventListener('click', e => {
+  const cp = e.target.closest('.copyMsg');
+  if (cp) {
+    const row = cp.closest('.msgRow');
+    navigator.clipboard.writeText(row._raw || '').then(() => {
+      cp.innerHTML = I.check;
+      setTimeout(() => { cp.innerHTML = I.copy; }, 1200);
+    });
+    return;
+  }
+  const cc = e.target.closest('.copyCode');
+  if (cc) {
+    const code = cc.closest('figure.code').querySelector('code');
+    navigator.clipboard.writeText(code.textContent).then(() => {
+      cc.textContent = 'Copied';
+      setTimeout(() => { cc.innerHTML = I.copy + ' Copy'; }, 1200);
+    });
+  }
+});
+
+// --- shortcuts ---------------------------------------------------------------------
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('chatSearch').focus(); }
+  if (e.key === 'Escape' && !$('overlay').hidden) closeSettings();
+});
+
+// --- init ----------------------------------------------------------------------------
+$('wModel').textContent = $('model').value.trim() || '—';
+refreshList();
+refreshWelcome();
+autosize();
+$('input').focus();

@@ -1,14 +1,21 @@
 // Router construction and shared application state.
 use std::sync::{Arc, Mutex};
 
-use axum::{routing::{get, post}, Router};
+use axum::{
+    http::header,
+    response::IntoResponse,
+    routing::{get, post},
+    Router,
+};
 
 use crate::api::{chats, completions};
 use crate::config::AppConfig;
 use crate::db::Db;
 
-/// The embedded single-page UI (final version lands in step 4).
+/// The embedded single-page UI and its assets — fully offline, no CDN.
 const INDEX: &str = include_str!("../static/index.html");
+const STYLE_CSS: &str = include_str!("../static/style.css");
+const APP_JS: &str = include_str!("../static/app.js");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -19,13 +26,23 @@ pub struct AppState {
     pub http: reqwest::Client,
 }
 
-async fn index() -> &'static str {
-    INDEX
+async fn index() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX)
+}
+
+async fn style_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS)
+}
+
+async fn app_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS)
 }
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/style.css", get(style_css))
+        .route("/app.js", get(app_js))
         .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
