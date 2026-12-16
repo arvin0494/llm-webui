@@ -1,0 +1,10 @@
+[package]
+name = "llm-webui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# HTTP server, extractors, and SSE support for the chat API.
+axum = { version = "0.8", features = ["json"] }
+# Async runtime driving axum and the LLM proxy; macros + rt-multi-thread also serve #[tokio::test]; signal is for graceful shutdown.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
