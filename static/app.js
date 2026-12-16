@@ -47,7 +47,8 @@ const I = {
   check: S('<path d="m5 13 4 4L19 7"/>', 2),
   regen: S('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>', 1.7),
   chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
-  chevD: S('<path d="m6 9 6 6 6-6"/>', 2)
+  chevD: S('<path d="m6 9 6 6 6-6"/>', 2),
+  prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7)
 };
 
 // static icons
@@ -65,6 +66,8 @@ $('stop').innerHTML = I.stop;
 $('clearImg').innerHTML = I.x;
 $('closeModal').innerHTML = I.x;
 $('settingsBtn').innerHTML = I.sliders;
+$('sysPromptBtn').innerHTML = I.prompt;
+$('closeSysModal').innerHTML = I.x;
 
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
@@ -72,6 +75,7 @@ function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 let chats = [];          // sidebar rows from the server
 let currentId = null;    // open chat id (null = welcome screen)
 let currentChat = null;  // open chat detail incl. working messages array
+let currentSysPrompt = ''; // per-chat system prompt of the open chat ('' = global)
 let aborter = null;      // AbortController while a stream is in flight
 
 // --- settings modal + server status -----------------------------------------
@@ -88,6 +92,7 @@ async function loadSettings() {
   $('sTempNum').value = s.temperature;
   $('sTopP').value = s.top_p;
   $('sEffort').value = s.effort || '';
+  $('sSysPrompt').value = s.system_prompt || '';
 }
 
 async function saveSettings() {
@@ -97,6 +102,7 @@ async function saveSettings() {
     temperature: parseFloat($('sTempNum').value),
     top_p: parseFloat($('sTopP').value),
     effort: $('sEffort').value,
+    system_prompt: $('sSysPrompt').value,
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key
@@ -179,6 +185,48 @@ function closeSettings() { $('overlay').hidden = true; }
 $('settingsBtn').onclick = openSettings;
 $('closeModal').onclick = closeSettings;
 $('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
+
+// --- per-chat system prompt dialog ------------------------------------------
+// The header button opens a small dialog for the open chat's own system
+// prompt; empty means "use the global prompt" from Settings.
+function updateSysPromptBtn() {
+  const on = !!currentSysPrompt;
+  $('sysPromptBtn').classList.toggle('on', on);
+  $('sysPromptBtn').title = on
+    ? 'Chat system prompt: set (click to edit)'
+    : 'Chat system prompt (uses the global one)';
+}
+
+$('sysPromptBtn').onclick = async () => {
+  if (currentId === null) { alert('Open a chat first.'); return; }
+  $('sysPromptInput').value = currentSysPrompt || '';
+  let hint = '(no global system prompt set)';
+  try {
+    const s = await api('GET', '/api/settings');
+    if (s.system_prompt.trim()) hint = 'Global: ' + s.system_prompt.trim();
+  } catch (e) { /* the hint is cosmetic; keep the default */ }
+  $('sysGlobalHint').textContent = 'Empty means use the global prompt. ' + hint;
+  $('sysOverlay').hidden = false;
+  $('sysPromptInput').focus();
+};
+
+function closeSysDialog() { $('sysOverlay').hidden = true; }
+$('closeSysModal').onclick = closeSysDialog;
+$('sysOverlay').addEventListener('click', e => { if (e.target === $('sysOverlay')) closeSysDialog(); });
+
+$('saveSysPrompt').onclick = async () => {
+  const val = $('sysPromptInput').value;
+  try {
+    await api('PATCH', '/api/chats/' + currentId, { system_prompt: val });
+  } catch (e) {
+    $('sysGlobalHint').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+    return;
+  }
+  currentSysPrompt = val.trim() ? val : '';
+  if (currentChat) currentChat.system_prompt = currentSysPrompt || null;
+  updateSysPromptBtn();
+  closeSysDialog();
+};
 
 $('checkSrv').onclick = async () => {
   $('srvStatus').innerHTML = '<span class="note">Checking…</span>';
@@ -264,6 +312,7 @@ function renderList() {
       if (currentId === c.id) {
         currentId = null; currentChat = null;
         $('msgs').innerHTML = ''; refreshWelcome();
+        updateSysPromptBtn();
       }
       refreshList();
     };
@@ -278,6 +327,8 @@ async function openChat(id) {
   catch (e) { alert('Could not open chat: ' + e.message); return; }
   currentId = id;
   currentChat = detail;
+  currentSysPrompt = detail.system_prompt || '';
+  updateSysPromptBtn();
   setModel(detail.model || '');
   renderMessages(detail.messages);
   renderList();
@@ -431,6 +482,7 @@ $('deleteAll').onclick = async () => {
   } catch (e) { alert('Delete failed: ' + e.message); }
   currentId = null; currentChat = null;
   $('msgs').innerHTML = ''; refreshWelcome();
+  updateSysPromptBtn();
   refreshList();
   closeSettings();
 };
@@ -793,6 +845,7 @@ function maybeAutoPreview(text) {
 window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('chatSearch').focus(); }
   if (e.key === 'Escape' && !$('overlay').hidden) closeSettings();
+  else if (e.key === 'Escape' && !$('sysOverlay').hidden) closeSysDialog();
   else if (e.key === 'Escape' && !$('previewPanel').hidden) closePreview();
 });
 
@@ -809,6 +862,7 @@ window.addEventListener('keydown', e => {
   }
   probeStatus(); // fire-and-forget (it never rejects)
 })();
+updateSysPromptBtn();
 refreshList();
 refreshWelcome();
 autosize();

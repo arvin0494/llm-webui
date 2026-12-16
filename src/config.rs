@@ -15,6 +15,9 @@ pub struct AppConfig {
     pub temperature: f64,
     pub top_p: f64,
     pub effort: String,
+    /// Global system prompt prepended to every completion unless the chat
+    /// carries its own (chats.system_prompt in the database).
+    pub system_prompt: String,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -36,6 +39,7 @@ impl Default for AppConfig {
             temperature: 0.75,
             top_p: 0.95,
             effort: String::new(),
+            system_prompt: String::new(),
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -73,6 +77,7 @@ struct LlmSec {
     temperature: Option<f64>,
     top_p: Option<f64>,
     effort: Option<String>,
+    system_prompt: Option<String>,
 }
 
 // Serialization writes the full effective config (no Options).
@@ -96,6 +101,7 @@ struct OutLlm {
     temperature: f64,
     top_p: f64,
     effort: String,
+    system_prompt: String,
 }
 
 // --- Env overlay helpers ---------------------------------------------------
@@ -180,6 +186,9 @@ impl AppConfig {
                         if let Some(e) = file.llm.effort {
                             cfg.effort = e;
                         }
+                        if let Some(s) = file.llm.system_prompt {
+                            cfg.system_prompt = s;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -208,6 +217,7 @@ impl AppConfig {
         cfg.temperature = env_f64("LLMWEBUI_TEMPERATURE", cfg.temperature);
         cfg.top_p = env_f64("LLMWEBUI_TOP_P", cfg.top_p);
         cfg.effort = env_str("LLMWEBUI_EFFORT", cfg.effort);
+        cfg.system_prompt = env_str("LLMWEBUI_SYSTEM_PROMPT", cfg.system_prompt);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
         cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
         cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
@@ -246,6 +256,7 @@ impl AppConfig {
                 temperature: self.temperature,
                 top_p: self.top_p,
                 effort: self.effort.clone(),
+                system_prompt: self.system_prompt.clone(),
             },
         };
         let text = toml::to_string_pretty(&out)
@@ -288,6 +299,7 @@ mod tests {
         cfg.base_url = "http://example:9999/v1".into();
         cfg.api_key = "sk-test".into();
         cfg.temperature = 0.5;
+        cfg.system_prompt = "answer briefly".into();
         cfg.save_llm().expect("save");
 
         // Reload the written file through the same parser the app uses.
@@ -296,6 +308,7 @@ mod tests {
         assert_eq!(file.llm.base_url.as_deref(), Some("http://example:9999/v1"));
         assert_eq!(file.llm.api_key.as_deref(), Some("sk-test"));
         assert_eq!(file.llm.temperature, Some(0.5));
+        assert_eq!(file.llm.system_prompt.as_deref(), Some("answer briefly"));
         assert_eq!(file.server.port, Some(7777));
         let _ = std::fs::remove_dir_all(&dir);
     }

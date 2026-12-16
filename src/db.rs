@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL DEFAULT 'Untitled',
   model TEXT NOT NULL,
+  system_prompt TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -35,6 +36,19 @@ CREATE TABLE IF NOT EXISTS attachments (
   original_name TEXT NOT NULL
 );
 ";
+
+/// Upgrade databases written before a column existed. CREATE TABLE IF NOT
+/// EXISTS never touches an existing table, so new columns are added here,
+/// guarded by pragma_table_info, instead of in SCHEMA alone.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'system_prompt'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN system_prompt TEXT")?;
+    }
+    Ok(())
+}
 
 /// Current Unix time in milliseconds. The clock can never be behind the epoch
 /// in practice, so a fallback of 0 keeps this free of panics.
@@ -70,6 +84,8 @@ pub struct ChatRow {
     pub id: i64,
     pub title: String,
     pub model: String,
+    /// Per-chat system prompt; None means "use the global one".
+    pub system_prompt: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -111,6 +127,7 @@ impl Db {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Db { conn: Arc::new(Mutex::new(conn)) })
     }
 
@@ -126,7 +143,7 @@ impl Db {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, created_at, updated_at FROM chats
+            "SELECT id, title, model, system_prompt, created_at, updated_at FROM chats
              WHERE title LIKE :q ESCAPE '\\'
                 OR id IN (SELECT chat_id FROM messages WHERE content LIKE :q ESCAPE '\\')
              ORDER BY updated_at DESC, id DESC",
@@ -136,6 +153,7 @@ impl Db {
                 id: r.get("id")?,
                 title: r.get("title")?,
                 model: r.get("model")?,
+                system_prompt: r.get("system_prompt")?,
                 created_at: r.get("created_at")?,
                 updated_at: r.get("updated_at")?,
             })
@@ -144,20 +162,32 @@ impl Db {
     }
 
     /// New chat titled "Untitled" until the first user message renames it.
-    pub fn create_chat(&self, model: &str) -> rusqlite::Result<ChatRow> {
+    /// `system_prompt` overrides the global prompt for this chat when set.
+    pub fn create_chat(&self, model: &str, system_prompt: Option<&str>) -> rusqlite::Result<ChatRow> {
         let conn = self.lock();
         let now = now_millis();
         conn.execute(
-            "INSERT INTO chats (title, model, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?2)",
-            params![model, now],
+            "INSERT INTO chats (title, model, system_prompt, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?3)",
+            params![model, system_prompt, now],
         )?;
         Ok(ChatRow {
             id: conn.last_insert_rowid(),
             title: "Untitled".to_string(),
             model: model.to_string(),
+            system_prompt: system_prompt.map(str::to_string),
             created_at: now,
             updated_at: now,
         })
+    }
+
+    /// Set (or clear, with None) a chat's per-chat system prompt.
+    pub fn set_chat_system_prompt(&self, id: i64, prompt: Option<&str>) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE chats SET system_prompt = ?1 WHERE id = ?2",
+            params![prompt, id],
+        )?;
+        Ok(())
     }
 
     /// Full chat with all messages (each carrying its attachments), or None.
@@ -165,13 +195,14 @@ impl Db {
         let conn = self.lock();
         let chat = conn
             .query_row(
-                "SELECT id, title, model, created_at, updated_at FROM chats WHERE id = ?1",
+                "SELECT id, title, model, system_prompt, created_at, updated_at FROM chats WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok(ChatRow {
                         id: r.get("id")?,
                         title: r.get("title")?,
                         model: r.get("model")?,
+                        system_prompt: r.get("system_prompt")?,
                         created_at: r.get("created_at")?,
                         updated_at: r.get("updated_at")?,
                     })
@@ -430,7 +461,7 @@ mod tests {
     #[test]
     fn create_and_list_chats() {
         let db = temp_db("create_list");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         assert_eq!(chat.title, "Untitled");
         let list = db.list_chats("").expect("list");
         assert_eq!(list.len(), 1);
@@ -440,7 +471,7 @@ mod tests {
     #[test]
     fn search_chats_matches_message_content() {
         let db = temp_db("search");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         db.add_message(chat.id, "user", "kumusta world", None, None).expect("msg");
         assert_eq!(db.list_chats("kumusta").expect("q").len(), 1);
         // SQLite LIKE is case-insensitive for ASCII, so a different case still matches.
@@ -451,7 +482,7 @@ mod tests {
     #[test]
     fn rename_and_delete_chat() {
         let db = temp_db("rename_delete");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         assert!(db.rename_chat(chat.id, "bago").expect("rename"));
         assert_eq!(db.get_chat_title(chat.id).expect("title").as_deref(), Some("bago"));
         assert!(db.delete_chat(chat.id).expect("delete"));
@@ -464,7 +495,7 @@ mod tests {
     #[test]
     fn messages_ordered_with_attachments() {
         let db = temp_db("messages");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         let m1 = db.add_message(chat.id, "user", "isa", None, None).expect("m1");
         let m2 = db.add_message(chat.id, "assistant", "dalawa", Some("isip"), Some("~1 tok/s")).expect("m2");
         let msgs = db.list_messages(chat.id).expect("list");
@@ -483,7 +514,7 @@ mod tests {
     #[test]
     fn link_attachments_sets_message() {
         let db = temp_db("link");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
         let a1 = db.add_attachment(None, "image", "/tmp/a.png", "a.png").expect("a1");
         let a2 = db.add_attachment(None, "video", "/tmp/b.mp4", "b.mp4").expect("a2");
@@ -502,14 +533,42 @@ mod tests {
     }
 
     #[test]
+    fn migration_adds_system_prompt_to_old_dbs() {
+        let dir = std::env::temp_dir().join(format!("llmwebui-test-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // A database written before the system_prompt column existed.
+        {
+            let conn = Connection::open(dir.join("app.db")).expect("open old db");
+            conn.execute_batch(
+                "CREATE TABLE chats (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   title TEXT NOT NULL DEFAULT 'Untitled',
+                   model TEXT NOT NULL,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );",
+            )
+            .expect("old schema");
+        }
+        // Opening through Db must upgrade the table in place.
+        let db = Db::open(&dir.join("app.db")).expect("open via Db");
+        let chat = db.create_chat("m", Some("sys")).expect("create");
+        assert_eq!(chat.system_prompt.as_deref(), Some("sys"));
+        let detail = db.get_chat(chat.id).expect("get").expect("detail");
+        assert_eq!(detail.chat.system_prompt.as_deref(), Some("sys"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn delete_attachments_of_chat_returns_rows() {
         let db = temp_db("del_atts");
-        let chat = db.create_chat("m").expect("create");
+        let chat = db.create_chat("m", None).expect("create");
         let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
         db.add_attachment(Some(msg), "image", "/tmp/a.png", "a.png").expect("a1");
         db.add_attachment(Some(msg), "video", "/tmp/b.mp4", "b.mp4").expect("a2");
         // A second chat keeps its own attachment untouched.
-        let other = db.create_chat("m2").expect("chat2");
+        let other = db.create_chat("m2", None).expect("chat2");
         let omsg = db.add_message(other.id, "user", "yo", None, None).expect("omsg");
         db.add_attachment(Some(omsg), "image", "/tmp/c.png", "c.png").expect("a3");
         let rows = db.delete_attachments_of_chat(chat.id).expect("rows");

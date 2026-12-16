@@ -18,6 +18,7 @@ pub struct SettingsView {
     temperature: f64,
     top_p: f64,
     effort: String,
+    system_prompt: String,
 }
 
 /// Every field is optional: an absent field keeps the current value. This
@@ -31,6 +32,7 @@ pub struct SettingsPut {
     temperature: Option<f64>,
     top_p: Option<f64>,
     effort: Option<String>,
+    system_prompt: Option<String>,
 }
 
 /// Masked hint for display: "••••" plus the last four characters, a bare
@@ -56,6 +58,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         temperature: cfg.temperature,
         top_p: cfg.top_p,
         effort: cfg.effort.clone(),
+        system_prompt: cfg.system_prompt.clone(),
     }
 }
 
@@ -124,6 +127,10 @@ pub async fn put_settings(
     }
     if let Some(e) = body.effort {
         cfg.effort = e;
+    }
+    // Any string is a valid prompt; empty turns the global prompt off.
+    if let Some(s) = body.system_prompt {
+        cfg.system_prompt = s;
     }
     // Key rules: clear wins over a provided value; a non-empty value
     // replaces; absent or empty keeps. An explicit set/clear also drops the

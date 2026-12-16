@@ -32,6 +32,7 @@
     <div class="spacer"></div>
     <span id="statusDot" class="dot busy" title="Status not checked yet"></span>
     <button id="exportChat" class="iconBtn" title="Export chat as Markdown" aria-label="Export chat"></button>
+    <button id="sysPromptBtn" class="iconBtn" title="Chat system prompt" aria-label="Chat system prompt"></button>
   </header>
 
   <div id="scroll">
@@ -102,6 +103,9 @@
           <option value="medium">medium</option>
         </select>
       </div>
+      <div class="field stack"><label for="sSysPrompt">System prompt</label>
+        <textarea id="sSysPrompt" rows="3" placeholder="(none — a chat may override it)"></textarea>
+      </div>
     </section>
     <section>
       <h3>Data</h3>
@@ -113,6 +117,20 @@
     </div>
   </div>
 </div>
+<div id="sysOverlay" hidden>
+  <div id="sysModal" role="dialog" aria-modal="true" aria-labelledby="sysTitle">
+    <div class="mHead">
+      <h2 id="sysTitle">Chat system prompt</h2>
+      <button id="closeSysModal" class="iconBtn" title="Close" aria-label="Close"></button>
+    </div>
+    <div class="field stack"><textarea id="sysPromptInput" rows="6" placeholder="(empty — use the global system prompt)"></textarea></div>
+    <p class="note" id="sysGlobalHint"></p>
+    <div class="mFoot">
+      <button id="saveSysPrompt" class="ghostBtn">Save</button>
+    </div>
+  </div>
+</div>
+
 <script src="/app.js"></script>
 </body>
 </html>

@@ -391,7 +391,7 @@ pub async fn completions(
     state.db.touch_chat(id)?;
 
     // Snapshot the config; never hold the mutex across an await point.
-    let (base_url, api_key, temperature, top_p, effort) = {
+    let (base_url, api_key, temperature, top_p, effort, global_system) = {
         let cfg = state
             .config
             .lock()
@@ -402,6 +402,7 @@ pub async fn completions(
             cfg.temperature,
             cfg.top_p,
             cfg.effort.clone(),
+            cfg.system_prompt.clone(),
         )
     };
 
@@ -468,6 +469,25 @@ pub async fn completions(
     }
     if messages.is_empty() {
         return Err(AppError::BadRequest("nothing to generate from".into()));
+    }
+
+    // Effective system prompt: the chat's own when non-blank, else the global
+    // one. Rides upstream only — never stored as a message row.
+    let per_chat = detail
+        .chat
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective = per_chat.or_else(|| {
+        if global_system.trim().is_empty() {
+            None
+        } else {
+            Some(global_system.as_str())
+        }
+    });
+    if let Some(sys) = effective {
+        messages.insert(0, json!({ "role": "system", "content": sys }));
     }
 
     let mut payload = json!({

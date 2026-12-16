@@ -1104,3 +1104,251 @@ async fn attachment_full_file_has_accept_ranges() {
     assert_eq!(resp.bytes().await.expect("bytes").as_ref(), &PNG_BYTES[..]);
     handle.abort();
 }
+
+// --- Phase 1: system prompt (global setting + per-chat override) -------------
+
+/// The global prompt is prepended as a system message upstream and is never
+/// persisted as a message row.
+#[tokio::test]
+async fn system_prompt_global_prepended_upstream() {
+    let dir = temp_dir("sys-global");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.system_prompt = "answer briefly".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let last = bodies.last().expect("one upstream call");
+    let payload: Value = serde_json::from_str(last).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs[0]["role"], "system");
+    assert_eq!(msgs[0]["content"], "answer briefly");
+    assert_eq!(msgs[1]["role"], "user");
+    assert_eq!(msgs[1]["content"], "hi");
+    assert_eq!(msgs.len(), 2);
+
+    // The system prompt rides upstream only: no message row for it.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["messages"].as_array().expect("msgs").len(), 2);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A non-empty per-chat prompt overrides the global one.
+#[tokio::test]
+async fn system_prompt_per_chat_overrides_global() {
+    let dir = temp_dir("sys-perchat");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.system_prompt = "global-prompt".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let chat: Value = client
+        .post(format!("{app_url}/api/chats"))
+        .json(&json!({ "model": "m", "system_prompt": "chat-prompt" }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = chat["id"].as_i64().expect("chat id");
+    assert_eq!(chat["system_prompt"], "chat-prompt");
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let payload: Value =
+        serde_json::from_str(bodies.last().expect("one upstream call")).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs[0]["role"], "system");
+    assert_eq!(msgs[0]["content"], "chat-prompt");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// With neither global nor per-chat prompt set, no system message is sent.
+#[tokio::test]
+async fn no_system_prompt_sends_no_system_message() {
+    let dir = temp_dir("sys-none");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let payload: Value =
+        serde_json::from_str(bodies.last().expect("one upstream call")).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs.len(), 1);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The settings API round-trips the global prompt and persists it to
+/// config.toml.
+#[tokio::test]
+async fn system_prompt_settings_roundtrip() {
+    let dir = temp_dir("sys-settings");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let put: Value = client
+        .put(format!("{app_url}/api/settings"))
+        .json(&json!({ "system_prompt": "be terse" }))
+        .send()
+        .await
+        .expect("put")
+        .json()
+        .await
+        .expect("put json");
+    assert_eq!(put["system_prompt"], "be terse");
+
+    let get: Value = client
+        .get(format!("{app_url}/api/settings"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("get json");
+    assert_eq!(get["system_prompt"], "be terse");
+
+    let text = std::fs::read_to_string(dir.join("config.toml")).expect("config file");
+    assert!(text.contains("be terse"), "config.toml lacks the prompt: {text}");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// PATCH updates the per-chat prompt; an empty string clears it back to
+/// "use global"; title updates keep working alongside.
+#[tokio::test]
+async fn patch_chat_system_prompt() {
+    let dir = temp_dir("sys-patch");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["system_prompt"], Value::Null);
+
+    let status = client
+        .patch(format!("{app_url}/api/chats/{id}"))
+        .json(&json!({ "system_prompt": "x" }))
+        .send()
+        .await
+        .expect("patch")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+
+    // Title and prompt update independently.
+    let status = client
+        .patch(format!("{app_url}/api/chats/{id}"))
+        .json(&json!({ "title": "renamed" }))
+        .send()
+        .await
+        .expect("patch title")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["title"], "renamed");
+    assert_eq!(detail["system_prompt"], "x");
+
+    // Empty string clears: back to "use global".
+    let status = client
+        .patch(format!("{app_url}/api/chats/{id}"))
+        .json(&json!({ "system_prompt": "" }))
+        .send()
+        .await
+        .expect("patch clear")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["system_prompt"], Value::Null);
+
+    // A PATCH with neither field is a no-op request, not a silent success.
+    let status = client
+        .patch(format!("{app_url}/api/chats/{id}"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("patch empty")
+        .status();
+    assert_eq!(status.as_u16(), 400);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

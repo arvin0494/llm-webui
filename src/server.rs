@@ -48,7 +48,7 @@ pub fn build_router(state: AppState) -> Router {
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
             "/api/chats/{id}",
-            get(chats::get_chat).patch(chats::rename_chat).delete(chats::delete_chat),
+            get(chats::get_chat).patch(chats::update_chat).delete(chats::delete_chat),
         )
         .route(
             "/api/chats/{id}/completions",
