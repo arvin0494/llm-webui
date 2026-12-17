@@ -288,8 +288,8 @@ impl Relay {
         // Fallback estimate only: chunk count is NOT token count (servers
         // batch, and reasoning was uncounted). Characters/4 over content +
         // reasoning is closer; server usage wins when reported.
-        self.gen_chars += content.map_or(0, |c| c.chars().count())
-            + reasoning.map_or(0, |r| r.chars().count());
+        self.gen_chars +=
+            content.map_or(0, |c| c.chars().count()) + reasoning.map_or(0, |r| r.chars().count());
         if self.first_token.is_none() {
             self.first_token = Some(Instant::now());
         }
@@ -831,7 +831,11 @@ pub async fn completions(
     }
     // The compaction summary sits right after the system prompt, framed so
     // the model treats it as its own memory of the earlier conversation.
-    if let Some(summary) = detail.compact_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(summary) = detail
+        .compact_summary
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         let at = usize::from(messages.first().is_some_and(|m| m["role"] == "system"));
         messages.insert(
             at,

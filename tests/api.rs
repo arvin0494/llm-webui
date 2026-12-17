@@ -2274,7 +2274,6 @@ async fn auto_extract_garbage_reply_changes_nothing() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-
 /// Compaction merges duplicates/contradictions via the model reply and
 /// replaces the list; a manual fact that survives keeps its source.
 #[tokio::test]
@@ -3756,7 +3755,6 @@ async fn auth_token_can_be_changed_and_cleared_over_the_api() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
-
 
 /// Server-reported usage wins over the character estimate, and the done
 /// event marks the count exact.

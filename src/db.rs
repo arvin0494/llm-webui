@@ -89,8 +89,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     // Context compaction: summary of messages up to compact_up_to; the
     // originals stay stored and visible, upstream sees summary + recent.
     for (col, ddl) in [
-        ("compact_summary", "ALTER TABLE chats ADD COLUMN compact_summary TEXT"),
-        ("compact_up_to", "ALTER TABLE chats ADD COLUMN compact_up_to INTEGER"),
+        (
+            "compact_summary",
+            "ALTER TABLE chats ADD COLUMN compact_summary TEXT",
+        ),
+        (
+            "compact_up_to",
+            "ALTER TABLE chats ADD COLUMN compact_up_to INTEGER",
+        ),
     ] {
         let has: i64 = conn
             .prepare(&format!(
@@ -1270,6 +1276,8 @@ mod tests {
         let msgs = db.list_messages(chat.id).expect("list");
         assert_eq!(msgs.len(), 2, "user + active reply");
         assert_eq!(msgs[1].content, "v3");
+        // Reactivating the newest variant is a no-op that still reports the root.
+        assert_eq!(db.activate_variant(chat.id, a3).expect("act3"), Some(a1));
         // Switching back to the root activates it, siblings off.
         assert_eq!(db.activate_variant(chat.id, a1).expect("act1"), Some(a1));
         let msgs = db.list_messages(chat.id).expect("list2");

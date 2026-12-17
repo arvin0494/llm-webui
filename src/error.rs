@@ -31,6 +31,18 @@ impl AppError {
     }
 }
 
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AppError::NotFound(m) => f.write_str(m),
+            AppError::BadRequest(m) => f.write_str(m),
+            AppError::TooLarge(m) => f.write_str(m),
+            AppError::Upstream(m) => f.write_str(m),
+            AppError::Internal(m) => f.write_str(m),
+        }
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = self.status_and_message();
