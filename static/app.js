@@ -637,7 +637,29 @@ $('scroll').addEventListener('scroll', () => {
   if (top < lastTop - 1 && height >= lastHeight) followsBottom = false; // reader moved up
   else if (height - top - s.clientHeight < REARM_SLACK) followsBottom = true; // back at the bottom
   lastTop = top; lastHeight = height;
+  $('jumpEnd').hidden = height - top - s.clientHeight < 300;
 }, { passive: true });
+
+// Explicit jump-to-end for a reader who scrolled up mid-generation.
+$('jumpEnd').onclick = () => {
+  const s = $('scroll');
+  followsBottom = true;
+  s.scrollTop = s.scrollHeight;
+  lastTop = s.scrollTop; lastHeight = s.scrollHeight;
+  $('jumpEnd').hidden = true;
+};
+
+// Run a terminal render (done/error/stop) without moving a reader who
+// scrolled up: collapsing the thinking block and opening the preview panel
+// reflow the column and would otherwise yank the view to the end.
+function keepScroll(fn) {
+  const s = $('scroll');
+  const top = s.scrollTop;
+  fn();
+  if (followsBottom) s.scrollTop = s.scrollHeight;
+  else s.scrollTop = top;
+  lastTop = s.scrollTop; lastHeight = s.scrollHeight;
+}
 
 // Thinking block lifecycle: open while streaming; collapsed ("Reasoning") or
 // removed once the answer is final — matching how a saved message re-renders.
@@ -900,6 +922,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           autoScroll();
         } else if (curEvent === 'done') {
           gotDone = true;
+          keepScroll(() => {
           const tokens = d.tokens || 0, secs = d.seconds || 0;
           const tokps = secs > 0 ? tokens / secs : tokens;
           meta.textContent = '~' + tokps.toFixed(1) + ' tok/s · ' + secs.toFixed(1) + 's';
@@ -907,6 +930,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           addRegen(row);
           pushAssistant(out, reasoning, meta.textContent);
           maybeAutoPreview(out); // full artifacts open the panel by themselves
+          });
         } else if (curEvent === 'error') {
           gotError = true;
           const msg = d.message || 'Unknown error';

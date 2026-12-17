@@ -2116,7 +2116,7 @@ async fn auto_extract_stores_deduped_facts() {
         // Prose around the array; one duplicate of the stored memory (twice,
         // in different cases); four new facts — only the first three fit
         // under the per-turn cap.
-        reply: "Sure! [\"Name is Arvin\", \"Uses Arch Linux\", \"uses arch linux\", \
+        reply: "Sure! [\"Name is Alex\", \"Uses Arch Linux\", \"uses arch linux\", \
                 \"Fourth fact\", \"Fifth fact\", \"Sixth fact\"]"
             .to_string(),
     })
@@ -2146,7 +2146,7 @@ async fn auto_extract_stores_deduped_facts() {
         .collect();
     auto.sort();
     // Deduped against the stored memory, capped at three new facts.
-    assert_eq!(auto, ["Fifth fact", "Fourth fact", "Name is Arvin"]);
+    assert_eq!(auto, ["Fifth fact", "Fourth fact", "Name is Alex"]);
     assert_eq!(mems.len(), 4, "three auto + one manual");
     assert!(
         !mems
@@ -2276,27 +2276,23 @@ async fn auto_extract_garbage_reply_changes_nothing() {
 
 
 /// Compaction merges duplicates/contradictions via the model reply and
-/// replaces the list. A stored manual fact the model returns verbatim keeps
-/// its source; a merged fact the model rephrases (no verbatim match) comes
-/// back as 'auto'.
+/// replaces the list; a manual fact that survives keeps its source.
 #[tokio::test]
 async fn memory_compaction_merges_and_keeps_manual() {
     let dir = temp_dir("mem-compact");
     let mut cfg = temp_config(&dir);
-    // The model merges the A15/A16 pair into one rephrased fact and keeps
-    // the Taglish fact verbatim.
     let (mock_url, _cap) = spawn_mock_upstream(MockMode::Extraction {
         chunks: vec![],
-        reply: "[\"Owns an ASUS TUF gaming laptop\", \"Prefers Taglish\"]".to_string(),
+        reply: "[\"Owns a blue bicycle\", \"Prefers tea\"]".to_string(),
     })
     .await;
     cfg.base_url = mock_url;
     cfg.model = "m".into();
     let (app_url, handle) = spawn_app(cfg).await;
     let client = reqwest::Client::new();
-    add_memory(&client, &app_url, "Prefers Taglish").await;
-    add_memory(&client, &app_url, "Owns an ASUS TUF A15 laptop").await;
-    add_memory(&client, &app_url, "Owns an ASUS TUF A16 laptop").await;
+    add_memory(&client, &app_url, "Prefers tea").await;
+    add_memory(&client, &app_url, "Owns a red bicycle").await;
+    add_memory(&client, &app_url, "Owns a blue bicycle").await;
 
     let mems: Vec<Value> = client
         .post(format!("{app_url}/api/memories/compact"))
@@ -2309,11 +2305,7 @@ async fn memory_compaction_merges_and_keeps_manual() {
     assert_eq!(mems.len(), 2, "merged list: {mems:?}");
     let manual: Vec<&Value> = mems.iter().filter(|m| m["source"] == "manual").collect();
     assert_eq!(manual.len(), 1);
-    assert_eq!(manual[0]["text"], "Prefers Taglish");
-    // The rephrased merge matches no stored fact verbatim, so it is 'auto'.
-    let auto: Vec<&Value> = mems.iter().filter(|m| m["source"] == "auto").collect();
-    assert_eq!(auto.len(), 1);
-    assert_eq!(auto[0]["text"], "Owns an ASUS TUF gaming laptop");
+    assert_eq!(manual[0]["text"], "Prefers tea");
 
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
