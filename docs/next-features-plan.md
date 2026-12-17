@@ -21,46 +21,6 @@ before it is additive.
 
 ---
 
-## Phase 1 — System prompt (global + per-chat)
-
-Goal: control the model's behavior ("answer briefly", persona, language)
-without repeating it in every message.
-
-- Config: `[llm] system_prompt = ""` in `config.toml`, env
-  `LLMWEBUI_SYSTEM_PROMPT`. Editable in Settings (textarea), saved like the
-  other llm settings.
-- DB: `chats.system_prompt TEXT` (nullable). Migration: `ALTER TABLE` guarded
-  by a `pragma_table_info` check so existing DBs upgrade in place.
-- API: chat create/update accept `system_prompt`; chat detail returns it.
-- Completions: effective prompt = per-chat if non-empty, else global; if
-  non-empty, prepend `{role: "system", content: ...}` to the upstream
-  messages. Never stored as a message row.
-- UI: small "System prompt" field in the chat header menu (or a dialog from
-  a header button); empty means "use global".
-- Tests: global prompt is prepended; per-chat overrides global; empty both
-  sends no system message; settings round-trip persists to config.toml.
-- Commit: `feat: system prompt (global setting + per-chat override)`
-
-## Phase 2 — Real markdown (vendored marked + DOMPurify)
-
-Goal: tables, links, nested lists, and headings render correctly instead of
-the `renderLite` approximations.
-
-- Vendor `marked.min.js` and `DOMPurify` (`purify.min.js`) into `static/`,
-  embed with `include_str!`, serve from the binary. Record versions and
-  upstream URLs in a `static/VENDOR.md`. No CDN, ever.
-- Replace `renderLite` body rendering with `DOMPurify.sanitize(marked.parse(text))`,
-  but keep the existing code-figure wrapper: use a marked renderer override
-  for code blocks so the language label, Copy button, and HTML Preview
-  button keep working exactly as now.
-- Links: `target="_blank" rel="noopener noreferrer"` via renderer override.
-- Streaming: re-rendering full markdown per delta is fine at this scale;
-  keep it simple, no incremental parser.
-- Tests: none in Rust (frontend only); manual check with a table, a link,
-  a nested list, an html block (Preview still works), and a `<script>` in
-  model output (must be stripped by DOMPurify).
-- Commit: `feat: real markdown via vendored marked + DOMPurify`
-
 ## Phase 3 — Edit message + fork chat
 
 Goal: fix a typo in an earlier question, or branch a conversation, without
@@ -102,47 +62,6 @@ Goal: keep the sidebar usable as chats pile up; back up or move history.
   flag; export→import round-trip preserves messages and attachment bytes.
 - Commit: `feat: pin/archive chats, export/import history as JSON`
 
-## Phase 5 — Web search + fetch URL (built-in tools, no MCP)
-
-Goal: the model can search the web and read pages. Built-in tools instead of
-a generic MCP client: fewer moving parts, works the same on any PC (URLs
-only). Generalize to MCP later only if other tools are wanted.
-
-Prerequisite check (do first, before writing the loop): confirm the upstream
-server returns OpenAI-style `tool_calls` when sent `tools`, including in
-streaming deltas. Qwen4 on Basalt already tool-calls daily through Pi, so
-this is expected to pass; still verify with one curl against Basalt and note
-the exact delta shape in the commit/PR description.
-
-- Config: `[search] searxng_url = ""` (empty = feature off), env
-  `LLMWEBUI_SEARXNG_URL`. Settings field + a per-chat/composer toggle
-  "Web search" shown only when `searxng_url` is set.
-- Tools sent upstream when the toggle is on:
-  - `web_search(query)` → GET `{searxng_url}/search?q=...&format=json`,
-    return top 5 results as title + URL + snippet, hard-capped length.
-  - `fetch_url(url)` → GET the page, strip tags to text, cap at ~8k chars.
-    http/https only; refuse private/loopback hosts except the configured
-    SearXNG host (SSRF guard: the model must not reach LAN services).
-- Loop in completions: stream as today; if the assistant turn ends with
-  tool calls, execute them, append `role: "tool"` results, and call upstream
-  again. Max 5 tool rounds, then force a final answer without tools.
-  Tool activity streams to the UI as a new SSE event `tool`
-  (`{name, query_or_url, status}`) rendered as a collapsible block like the
-  thinking block. Only the final assistant text is persisted as the message;
-  tool calls/results are not stored (history stays clean, same spirit as
-  latest-turn-only media).
-- Errors: search/fetch failure returns an error string as the tool result so
-  the model can recover; never fail the whole completion for a tool error.
-  Stop button aborts the loop between rounds.
-- Tests (mock upstream + mock SearXNG): tool call → result → final answer;
-  round cap forces final; tool HTTP error becomes error result, completion
-  still succeeds; toggle off sends no `tools`; fetch_url refuses a
-  loopback URL.
-- Commits, in order:
-  1. `feat: tool-call loop in completions (mock-tested, no tools yet)`
-  2. `feat: web_search tool via SearXNG + composer toggle`
-  3. `feat: fetch_url tool with SSRF guard`
-
 ## Phase 6 — Context meter
 
 Goal: see how full the context is before the server errors or truncates.
@@ -176,6 +95,6 @@ for when llm-webui runs on another PC reachable by others.
 ## Explicitly not planned
 
 - Generic MCP client (revisit only if tools beyond search/fetch are wanted;
-  Phase 5's loop is the foundation it would build on).
+  the web-search tool loop is the foundation it would build on).
 - Multi-user accounts, RAG/embeddings, plugins, image generation.
 - Frontend framework or build step; vanilla JS/CSS stays.
