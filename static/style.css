@@ -120,6 +120,12 @@ figure.code code { background:none; padding:0; font-size:inherit; }
 .actions .iconBtn { padding:5px; } .actions .iconBtn svg { width:15px; height:15px; }
 .meta { font-size:11.5px; color:var(--faint); margin-left:8px; }
 .err { color:var(--danger); }
+
+/* inline user-message edit */
+.editTa { width:100%; box-sizing:border-box; background:var(--panel); border:1px solid var(--line); border-radius:8px; color:var(--text); font-family:inherit; font-size:var(--msg-size); font-weight:var(--msg-weight); line-height:1.55; padding:8px 10px; outline:none; resize:vertical; }
+.editTa:focus { border-color:var(--accent); }
+.editBtns { display:flex; gap:6px; margin-top:6px; }
+.iconBtn:disabled { opacity:.45; cursor:default; }
 .ok { color:var(--ok); }
 .mFoot { display:flex; justify-content:flex-end; margin-top:16px; }
 

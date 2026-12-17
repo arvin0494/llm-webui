@@ -76,6 +76,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/chats/{id}/completions",
             post(completions::completions),
         )
+        .route(
+            "/api/chats/{id}/messages/{mid}/edit",
+            post(chats::edit_message),
+        )
         .route("/api/uploads", post(uploads::upload))
         .route("/attachments/{id}", get(uploads::get_attachment))
         .route(

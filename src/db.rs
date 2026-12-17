@@ -233,6 +233,69 @@ impl Db {
         Ok(Some(ChatDetail { chat, messages }))
     }
 
+    /// One message by id with its attachments, or None.
+    pub fn get_message(&self, id: i64) -> rusqlite::Result<Option<MessageRow>> {
+        let conn = self.lock();
+        let mut msg = conn
+            .query_row(
+                "SELECT id, chat_id, role, content, reasoning, meta, created_at
+                 FROM messages WHERE id = ?1",
+                params![id],
+                |r| raw_message_from_row(r),
+            )
+            .optional()?;
+        let Some(m) = msg.as_mut() else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, file_path, original_name FROM attachments
+             WHERE message_id = ?1 ORDER BY id ASC",
+        )?;
+        m.attachments = stmt
+            .query_map(params![id], attachment_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(msg)
+    }
+
+    /// Attachment rows of every message in a chat with id greater than
+    /// `after_id` — collected BEFORE an edit truncation deletes those
+    /// messages (rows cascade away), so the caller can remove the files.
+    pub fn attachments_after(
+        &self,
+        chat_id: i64,
+        after_id: i64,
+    ) -> rusqlite::Result<Vec<AttachmentRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.kind, a.file_path, a.original_name
+             FROM attachments a JOIN messages m ON m.id = a.message_id
+             WHERE m.chat_id = ?1 AND m.id > ?2 ORDER BY a.id ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id, after_id], attachment_from_row)?;
+        rows.collect()
+    }
+
+    /// Edit support: replace a user message's content and delete every
+    /// message after it (attachment rows cascade with their messages; the
+    /// caller removes the files from disk). Returns the truncated list.
+    pub fn edit_user_message(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        content: &str,
+    ) -> rusqlite::Result<Vec<MessageRow>> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE messages SET content = ?1 WHERE id = ?2 AND chat_id = ?3",
+            params![content, message_id, chat_id],
+        )?;
+        conn.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND id > ?2",
+            params![chat_id, message_id],
+        )?;
+        messages_with_attachments(&conn, chat_id)
+    }
+
     /// Rename a chat; false when the id does not exist.
     pub fn rename_chat(&self, id: i64, title: &str) -> rusqlite::Result<bool> {
         let conn = self.lock();
@@ -492,6 +555,20 @@ fn attachment_from_row(r: &rusqlite::Row) -> rusqlite::Result<AttachmentRow> {
     })
 }
 
+/// A message row without attachments (the caller fills those in, if needed).
+fn raw_message_from_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
+    Ok(MessageRow {
+        id: r.get("id")?,
+        chat_id: r.get("chat_id")?,
+        role: r.get("role")?,
+        content: r.get("content")?,
+        reasoning: r.get("reasoning")?,
+        meta: r.get("meta")?,
+        created_at: r.get("created_at")?,
+        attachments: Vec::new(),
+    })
+}
+
 /// Messages plus their attachments in two queries (avoids a row-multiplying
 /// join), grouped back together in insertion order.
 fn messages_with_attachments(conn: &Connection, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
@@ -500,18 +577,7 @@ fn messages_with_attachments(conn: &Connection, chat_id: i64) -> rusqlite::Resul
          FROM messages WHERE chat_id = ?1 ORDER BY id ASC",
     )?;
     let mut messages: Vec<MessageRow> = stmt
-        .query_map(params![chat_id], |r| {
-            Ok(MessageRow {
-                id: r.get("id")?,
-                chat_id: r.get("chat_id")?,
-                role: r.get("role")?,
-                content: r.get("content")?,
-                reasoning: r.get("reasoning")?,
-                meta: r.get("meta")?,
-                created_at: r.get("created_at")?,
-                attachments: Vec::new(),
-            })
-        })?
+        .query_map(params![chat_id], raw_message_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut astmt = conn.prepare(

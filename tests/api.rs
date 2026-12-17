@@ -2355,3 +2355,225 @@ async fn memory_compaction_garbage_leaves_table_untouched() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- edit user message (truncate + rerun) ------------------------------------
+
+#[tokio::test]
+async fn edit_user_message_truncates_and_replaces() {
+    let dir = temp_dir("edit-trunc");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Two full turns: user+reply, user+reply.
+    for t in ["first question", "second question"] {
+        let resp = client
+            .post(format!("{app_url}/api/chats/{id}/completions"))
+            .json(&json!({ "text": t }))
+            .send()
+            .await
+            .expect("send");
+        let _ = resp.text().await.expect("body");
+    }
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(detail["messages"].as_array().unwrap().len(), 4);
+
+    // Editing the FIRST user message truncates everything after it.
+    let u1 = detail["messages"][0]["id"].as_i64().unwrap();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/{u1}/edit"))
+        .json(&json!({ "content": "edited question" }))
+        .send()
+        .await
+        .expect("edit");
+    assert_eq!(resp.status().as_u16(), 200);
+    let list: Value = resp.json().await.expect("list json");
+    let arr = list.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "only the edited message remains");
+    assert_eq!(arr[0]["content"], "edited question");
+
+    // The chat really holds just that one message now.
+    let detail2: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get2")
+        .json()
+        .await
+        .expect("json2");
+    assert_eq!(detail2["messages"].as_array().unwrap().len(), 1);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn edit_rejects_non_user_and_unknown() {
+    let dir = temp_dir("edit-reject");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let msgs = detail["messages"].as_array().unwrap().clone();
+    let u1 = msgs[0]["id"].as_i64().unwrap();
+    let a1 = msgs[1]["id"].as_i64().unwrap();
+
+    // An assistant message is not editable.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/{a1}/edit"))
+        .json(&json!({ "content": "rewrite" }))
+        .send()
+        .await
+        .expect("edit assistant");
+    assert_eq!(resp.status().as_u16(), 400);
+
+    // Empty text without attachments is not a message either.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/{u1}/edit"))
+        .json(&json!({ "content": "   " }))
+        .send()
+        .await
+        .expect("edit empty");
+    assert_eq!(resp.status().as_u16(), 400);
+
+    // Unknown message in an existing chat, and unknown chat itself: 404.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/999999/edit"))
+        .json(&json!({ "content": "x" }))
+        .send()
+        .await
+        .expect("edit unknown msg");
+    assert_eq!(resp.status().as_u16(), 404);
+    let resp = client
+        .post(format!("{app_url}/api/chats/999999/messages/{u1}/edit"))
+        .json(&json!({ "content": "x" }))
+        .send()
+        .await
+        .expect("edit unknown chat");
+    assert_eq!(resp.status().as_u16(), 404);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn edit_truncation_removes_attachment_files() {
+    let dir = temp_dir("edit-atts");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Turn 1 carries a picture; turn 2 carries another.
+    let up1: Value = upload_file(
+        &client,
+        &app_url,
+        PNG_BYTES.to_vec(),
+        "image/png",
+        "pic1.png",
+    )
+    .await
+    .json()
+    .await
+    .expect("up1");
+    let aid1 = up1["id"].as_i64().unwrap();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look", "attachment_ids": [aid1] }))
+        .send()
+        .await
+        .expect("send1");
+    let _ = resp.text().await.expect("body1");
+    let up2: Value = upload_file(
+        &client,
+        &app_url,
+        PNG_BYTES.to_vec(),
+        "image/png",
+        "pic2.png",
+    )
+    .await
+    .json()
+    .await
+    .expect("up2");
+    let aid2 = up2["id"].as_i64().unwrap();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "again", "attachment_ids": [aid2] }))
+        .send()
+        .await
+        .expect("send2");
+    let _ = resp.text().await.expect("body2");
+
+    let p1 = dir.join("data/attachments").join(format!("{aid1}.png"));
+    let p2 = dir.join("data/attachments").join(format!("{aid2}.png"));
+    assert!(p1.exists() && p2.exists(), "both files on disk");
+
+    // Edit the first user message: turn 2 (and its picture) is truncated.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let u1 = detail["messages"][0]["id"].as_i64().unwrap();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/{u1}/edit"))
+        .json(&json!({ "content": "edited look" }))
+        .send()
+        .await
+        .expect("edit");
+    assert_eq!(resp.status().as_u16(), 200);
+    let list: Value = resp.json().await.expect("list");
+    let arr = list.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    // The edited message keeps its own attachment, linked.
+    let atts = arr[0]["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 1);
+    assert_eq!(atts[0]["id"].as_i64().unwrap(), aid1);
+
+    assert!(p1.exists(), "edited message's file stays");
+    assert!(!p2.exists(), "truncated message's file removed");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

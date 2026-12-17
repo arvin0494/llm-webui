@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::db::{ChatDetail, ChatRow};
+use crate::db::{ChatDetail, ChatRow, MessageRow};
 use crate::error::AppError;
 use crate::server::AppState;
 
@@ -87,6 +87,49 @@ pub async fn update_chat(
         state.db.set_chat_system_prompt(id, norm_prompt(Some(s)).as_deref())?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct EditMessageBody {
+    pub content: String,
+}
+
+/// POST /api/chats/{id}/messages/{mid}/edit — replace a user message's
+/// content and truncate everything after it. Only user messages are
+/// editable; the client re-runs completion through the regenerate path
+/// afterwards. Attachments on the edited message stay linked; the files of
+/// the truncated messages are removed from disk (best effort, like chat
+/// deletion).
+pub async fn edit_message(
+    State(state): State<AppState>,
+    Path((id, mid)): Path<(i64, i64)>,
+    Json(body): Json<EditMessageBody>,
+) -> Result<Json<Vec<MessageRow>>, AppError> {
+    if state.db.get_chat(id)?.is_none() {
+        return Err(AppError::NotFound(format!("chat {id} not found")));
+    }
+    let msg = state
+        .db
+        .get_message(mid)?
+        .filter(|m| m.chat_id == id)
+        .ok_or_else(|| AppError::NotFound(format!("message {mid} not found in chat {id}")))?;
+    if msg.role != "user" {
+        return Err(AppError::BadRequest(
+            "only user messages can be edited".into(),
+        ));
+    }
+    // Empty text is only meaningful when the message carries attachments —
+    // an attachment-only turn is legal, mirroring send().
+    if body.content.trim().is_empty() && msg.attachments.is_empty() {
+        return Err(AppError::BadRequest("message text is empty".into()));
+    }
+    let files = state.db.attachments_after(id, mid)?;
+    let messages = state.db.edit_user_message(id, mid, body.content.trim())?;
+    for f in files {
+        let _ = std::fs::remove_file(&f.file_path);
+    }
+    state.db.touch_chat(id)?;
+    Ok(Json(messages))
 }
 
 pub async fn delete_chat(

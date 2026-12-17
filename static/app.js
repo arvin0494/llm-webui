@@ -589,6 +589,11 @@ function addMsg(role, text, opts) {
   if (opts.img) { const im = document.createElement('img'); im.className = 'att'; im.src = opts.img; body.appendChild(im); }
   if (opts.vid) { const v = document.createElement('video'); v.className = 'att'; v.src = opts.vid; v.controls = true; body.appendChild(v); }
   const acts = document.createElement('div'); acts.className = 'actions';
+  if (role === 'user') {
+    const ed = document.createElement('button'); ed.className = 'iconBtn editMsg'; ed.title = 'Edit'; ed.innerHTML = I.pencil;
+    ed.onclick = () => editMessage(row);
+    acts.appendChild(ed);
+  }
   const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
   acts.appendChild(cp);
   const meta = document.createElement('span'); meta.className = 'meta'; acts.appendChild(meta);
@@ -610,6 +615,7 @@ function renderMessages(msgs) {
   const box = $('msgs'); box.innerHTML = '';
   for (const m of msgs) {
     const row = addMsg(m.role, m.content || '');
+    row.dataset.mid = m.id;
     // Saved attachments render from their server-served URLs.
     for (const a of (m.attachments || [])) {
       addMedia(row, a.kind, '/attachments/' + a.id);
@@ -682,6 +688,74 @@ function keepScroll(fn) {
 function finishThinking(think, reasoning) {
   if (!reasoning) think.remove();
   else { think.open = !appearance.collapseThinkingV2; think.querySelector('.sumT').textContent = 'Reasoning'; }
+}
+
+// --- message ids + inline edit ------------------------------------------------
+// Rows created while streaming carry no database id — the server only
+// assigns one when the message persists. After a turn ends, re-fetch the
+// chat and hand every row its id positionally; edit needs it.
+async function syncMessageIds() {
+  if (currentId === null || !currentChat) return;
+  try {
+    const detail = await api('GET', '/api/chats/' + currentId);
+    currentChat = detail;
+    const rows = [...$('msgs').children];
+    detail.messages.forEach((m, i) => { if (rows[i]) rows[i].dataset.mid = m.id; });
+  } catch { /* reconciliation is best effort; the next turn retries */ }
+}
+
+// Pencil swaps the bubble for a textarea. Saving truncates the chat after
+// this message (server-side, attachments of the truncated turns go with it)
+// and re-runs completion through the regenerate path — a fresh generation
+// from the edited question.
+async function editMessage(row) {
+  if (aborter) return; // not mid-generation
+  if (!row.dataset.mid) await syncMessageIds();
+  const mid = row.dataset.mid;
+  if (!mid) { alert('That message is not saved yet — try again in a moment.'); return; }
+  const body = row.querySelector('.msgBody');
+  const orig = row._raw;
+  // Attachment previews live inside the body too; keep them for a cancel.
+  const media = [...body.querySelectorAll('img.att, video.att')];
+  body.innerHTML = '';
+  const ta = document.createElement('textarea');
+  ta.className = 'editTa';
+  ta.value = orig;
+  ta.rows = Math.min(14, Math.max(2, orig.split('\n').length + 1));
+  const btns = document.createElement('div'); btns.className = 'editBtns';
+  const save = document.createElement('button'); save.className = 'iconBtn'; save.title = 'Save'; save.innerHTML = I.check;
+  const cancel = document.createElement('button'); cancel.className = 'iconBtn'; cancel.title = 'Cancel'; cancel.innerHTML = I.x;
+  btns.append(save, cancel);
+  body.append(ta, btns);
+  const restore = () => {
+    body.innerHTML = mdToHtml(orig);
+    for (const m of media) body.appendChild(m);
+  };
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); restore(); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.click(); }
+  });
+  cancel.onclick = restore;
+  save.onclick = async () => {
+    const text = ta.value.trim();
+    if (!text && media.length === 0) { alert('An empty message needs an attachment.'); return; }
+    save.disabled = true;
+    let list;
+    try {
+      list = await api('POST', '/api/chats/' + currentId + '/messages/' + mid + '/edit', { content: text });
+    } catch (e) {
+      save.disabled = false;
+      alert('Edit failed: ' + e.message);
+      return;
+    }
+    if (currentChat) currentChat.messages = list;
+    renderMessages(list);
+    // The edited message is now the last one in the chat; regenerate-style
+    // re-run starts from it.
+    streamCompletion(text, true);
+  };
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
 // --- export / delete-all ------------------------------------------------------
@@ -995,6 +1069,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
   } finally {
     setStreaming(false);
     aborter = null;
+    syncMessageIds(); // persist-side ids for the rows just created (best effort)
     $('input').focus();
   }
   return preStreamFailure;
