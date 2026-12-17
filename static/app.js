@@ -574,6 +574,7 @@ async function openChat(id) {
   updateSysPromptBtn();
   setModel(detail.model || '');
   renderMessages(detail.messages);
+  restoreScroll(id);
   renderList();
   document.body.classList.remove('show-side');
   $('input').focus();
@@ -585,6 +586,8 @@ $('newChat').onclick = () => {
   // (send() creates one lazily), so clicking "New chat" and walking away
   // never leaves an empty "Untitled" chat behind in the list.
   currentId = null; currentChat = null; currentSysPrompt = '';
+  const all = savedScroll(); delete all._open;
+  try { localStorage.setItem(SCROLL_KEY, JSON.stringify(all)); } catch {}
   updateSysPromptBtn();
   updateCtxMeter();
   $('msgs').innerHTML = '';
@@ -822,7 +825,42 @@ function autoScroll() {
   if (s.scrollHeight - s.scrollTop - s.clientHeight < 140) s.scrollTop = s.scrollHeight;
 }
 
+// Reload/switch restoration: remember the open chat and each chat's
+// scroll position (per browser), so a refresh lands exactly where the
+// reader was instead of the welcome screen or the bottom.
+const SCROLL_KEY = 'llmwebui-scroll';
+function savedScroll() {
+  try { return JSON.parse(localStorage.getItem(SCROLL_KEY) || '{}'); } catch { return {}; }
+}
+let scrollSaveTimer = null;
+function saveScrollSoon() {
+  if (currentId === null) return;
+  clearTimeout(scrollSaveTimer);
+  scrollSaveTimer = setTimeout(() => {
+    const all = savedScroll();
+    all[currentId] = $('scroll').scrollTop;
+    all._open = currentId;
+    try { localStorage.setItem(SCROLL_KEY, JSON.stringify(all)); } catch {}
+  }, 150);
+}
+function restoreScroll(id) {
+  const y = savedScroll()[id];
+  const s = $('scroll');
+  if (typeof y === 'number') {
+    s.scrollTop = y;
+    followsBottom = s.scrollHeight - s.scrollTop - s.clientHeight < REARM_SLACK;
+    // Media/layout can shift heights after first paint; settle once more.
+    setTimeout(() => { if (currentId === id && !aborter) s.scrollTop = y; }, 300);
+  } else {
+    s.scrollTop = s.scrollHeight;
+    followsBottom = true;
+  }
+  lastTop = s.scrollTop; lastHeight = s.scrollHeight;
+  $('jumpEnd').hidden = s.scrollHeight - s.scrollTop - s.clientHeight < 300;
+}
+
 $('scroll').addEventListener('scroll', () => {
+  saveScrollSoon();
   const s = $('scroll');
   const top = s.scrollTop, height = s.scrollHeight;
   if (top < lastTop - 1 && height >= lastHeight) followsBottom = false; // reader moved up
@@ -1481,7 +1519,10 @@ window.addEventListener('keydown', e => {
   probeStatus(); // fire-and-forget (it never rejects)
 })();
 updateSysPromptBtn();
-refreshList();
+refreshList().then(() => {
+  const open = savedScroll()._open;
+  if (open && chats.some(c => c.id === open)) openChat(open);
+});
 refreshWelcome();
 autosize();
 $('input').focus();
