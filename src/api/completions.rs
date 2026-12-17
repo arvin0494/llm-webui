@@ -18,8 +18,8 @@ use futures::{stream::unfold, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::api::tools;
 use crate::api::uploads::mime_for_ext;
+use crate::api::{memories, tools};
 use crate::db::Db;
 use crate::error::AppError;
 use crate::server::AppState;
@@ -668,7 +668,9 @@ pub async fn completions(
     }
 
     // Effective system prompt: the chat's own when non-blank, else the global
-    // one. Rides upstream only — never stored as a message row.
+    // one. Memories ride along as an extra section below it (see
+    // memories::injection_block). Together they ride upstream only — never
+    // stored as a message row.
     let per_chat = detail
         .chat
         .system_prompt
@@ -682,8 +684,15 @@ pub async fn completions(
             Some(global_system.as_str())
         }
     });
-    if let Some(sys) = effective {
-        messages.insert(0, json!({ "role": "system", "content": sys }));
+    let memory_section = memories::injection_block(&state.db.list_memories()?);
+    let system_content: Option<String> = match (effective, memory_section) {
+        (Some(prompt), Some(mem)) => Some(format!("{prompt}\n\n{mem}")),
+        (Some(prompt), None) => Some(prompt.to_string()),
+        (None, Some(mem)) => Some(mem),
+        (None, None) => None,
+    };
+    if let Some(content) = system_content {
+        messages.insert(0, json!({ "role": "system", "content": content }));
     }
 
     let tools_enabled = body.web_search;

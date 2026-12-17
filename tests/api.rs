@@ -1826,3 +1826,252 @@ async fn web_search_resolves_relative_thumbnail_src() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- memories ----------------------------------------------------------------
+
+/// POST a memory and return the stored row as JSON.
+async fn add_memory(client: &reqwest::Client, app_url: &str, text: &str) -> Value {
+    client
+        .post(format!("{app_url}/api/memories"))
+        .json(&json!({ "text": text }))
+        .send()
+        .await
+        .expect("add memory")
+        .json()
+        .await
+        .expect("add memory json")
+}
+
+#[tokio::test]
+async fn memory_crud_roundtrip() {
+    let dir = temp_dir("mem-crud");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Stored trimmed; source is 'manual'; timestamps are present.
+    let a = add_memory(&client, &app_url, "  prefers Rust  ").await;
+    assert_eq!(a["text"], "prefers Rust");
+    assert_eq!(a["source"], "manual");
+    assert!(a["created_at"].as_i64().expect("created_at") > 0);
+    let b = add_memory(&client, &app_url, "uses Arch Linux").await;
+    let a_id = a["id"].as_i64().expect("id a");
+    let b_id = b["id"].as_i64().expect("id b");
+
+    // Newest first.
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert_eq!(mems.len(), 2);
+    assert_eq!(mems[0]["id"], b_id);
+    assert_eq!(mems[1]["id"], a_id);
+
+    // Delete: 204 once, 404 again.
+    let res = client
+        .delete(format!("{app_url}/api/memories/{b_id}"))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(res.status().as_u16(), 204);
+    let res = client
+        .delete(format!("{app_url}/api/memories/{b_id}"))
+        .send()
+        .await
+        .expect("delete again");
+    assert_eq!(res.status().as_u16(), 404);
+
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert_eq!(mems.len(), 1);
+    assert_eq!(mems[0]["id"], a_id);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn memory_validation_rejects_empty_and_overlong() {
+    let dir = temp_dir("mem-validate");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    for bad in ["", "   ", &"x".repeat(501)] {
+        let res = client
+            .post(format!("{app_url}/api/memories"))
+            .json(&json!({ "text": bad }))
+            .send()
+            .await
+            .expect("post");
+        assert_eq!(res.status().as_u16(), 400, "rejected: {bad:?}");
+    }
+    // Exactly at the cap is fine.
+    let res = client
+        .post(format!("{app_url}/api/memories"))
+        .json(&json!({ "text": "y".repeat(500) }))
+        .send()
+        .await
+        .expect("post at cap");
+    assert_eq!(res.status().as_u16(), 200);
+
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert_eq!(mems.len(), 1);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn memory_injected_upstream() {
+    let dir = temp_dir("mem-inject");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.system_prompt = "answer briefly".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    add_memory(&client, &app_url, "prefers Rust").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    let sse = resp.text().await.expect("body");
+    assert!(sse.contains("event: done"), "completion finished: {sse}");
+
+    let bodies = cap.lock().expect("cap");
+    let last = bodies.last().expect("one upstream call");
+    let payload: Value = serde_json::from_str(last).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0]["role"], "system");
+    assert_eq!(
+        msgs[0]["content"],
+        "answer briefly\n\nWhat you remember about the user:\n- prefers Rust\n"
+    );
+    assert_eq!(msgs[1]["role"], "user");
+
+    // Memories ride upstream only: no message row for them.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["messages"].as_array().expect("msgs").len(), 2);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn memory_only_system_message_when_no_prompt() {
+    let dir = temp_dir("mem-only");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    // No system prompt at all: the memory section alone becomes the message.
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    add_memory(&client, &app_url, "likes coffee").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let payload: Value =
+        serde_json::from_str(bodies.last().expect("one call")).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0]["role"], "system");
+    assert_eq!(
+        msgs[0]["content"],
+        "What you remember about the user:\n- likes coffee\n"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn memory_injection_cap_respected() {
+    let dir = temp_dir("mem-cap");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    // 10 memories of 300 chars each (304-char list lines): only the newest
+    // six fit under the 2000-character cap.
+    for i in 1..=10 {
+        add_memory(&client, &app_url, &format!("FACT-{i} {}", "x".repeat(293))).await;
+    }
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    resp.text().await.expect("body");
+
+    let bodies = cap.lock().expect("cap");
+    let payload: Value =
+        serde_json::from_str(bodies.last().expect("one call")).expect("payload json");
+    let msgs = payload["messages"].as_array().expect("messages");
+    let content = msgs[0]["content"].as_str().expect("system content");
+    assert!(
+        content.chars().count() <= 2000,
+        "cap respected: {}",
+        content.chars().count()
+    );
+    // Newest first, oldest dropped by the cap.
+    assert!(content.contains("FACT-10 "));
+    assert!(content.contains("FACT-5 "));
+    assert!(!content.contains("FACT-4 "));
+    assert!(!content.contains("FACT-1 "));
+    let first_entry = content.lines().nth(1).expect("first entry");
+    assert!(first_entry.starts_with("- FACT-10 "));
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

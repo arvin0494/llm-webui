@@ -229,17 +229,77 @@ async function probeStatus() {
 async function openSettings() {
   $('overlay').hidden = false;
   $('srvStatus').innerHTML = '';
+  $('memStatus').innerHTML = '';
   try {
     await loadSettings();
   } catch (e) {
     /* fields keep whatever they had; the modal still opens */
   }
+  await loadMemories(); // self-contained: a failure leaves the list empty
   $('sBaseUrl').focus();
 }
 function closeSettings() { $('overlay').hidden = true; }
 $('settingsBtn').onclick = openSettings;
 $('closeModal').onclick = closeSettings;
 $('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
+
+// --- memories (settings) -----------------------------------------------------
+// Durable facts about the user, injected into every chat's system prompt.
+// Add/delete take effect immediately — they are not part of the Save flow.
+async function loadMemories() {
+  const list = $('memList');
+  list.innerHTML = '';
+  let mems = [];
+  try { mems = await api('GET', '/api/memories'); } catch (e) { /* the section stays empty */ }
+  if (!mems.length) {
+    const p = document.createElement('p');
+    p.className = 'note';
+    p.textContent = 'Nothing remembered yet.';
+    list.appendChild(p);
+    return;
+  }
+  for (const m of mems) {
+    const row = document.createElement('div');
+    row.className = 'memRow';
+    const txt = document.createElement('span');
+    txt.className = 'memText';
+    txt.textContent = m.text;
+    const src = document.createElement('span');
+    src.className = 'memSrc';
+    src.textContent = m.source;
+    const del = document.createElement('button');
+    del.className = 'iconBtn memDel';
+    del.title = 'Delete memory';
+    del.setAttribute('aria-label', 'Delete memory');
+    del.innerHTML = I.x;
+    del.onclick = async () => {
+      try { await api('DELETE', '/api/memories/' + m.id); } catch (e) {
+        $('memStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+        return;
+      }
+      await loadMemories();
+    };
+    row.append(txt, src, del);
+    list.appendChild(row);
+  }
+}
+
+async function addMemory() {
+  const text = $('memInput').value.trim();
+  if (!text) return;
+  try {
+    await api('POST', '/api/memories', { text });
+  } catch (e) {
+    $('memStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+    return;
+  }
+  $('memStatus').innerHTML = '';
+  $('memInput').value = '';
+  await loadMemories();
+}
+
+$('memAdd').onclick = addMemory;
+$('memInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMemory(); } });
 
 // --- per-chat system prompt dialog ------------------------------------------
 // The header button opens a small dialog for the open chat's own system

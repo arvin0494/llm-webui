@@ -5,11 +5,11 @@ use axum::{
     extract::DefaultBodyLimit,
     http::header,
     response::IntoResponse,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 
-use crate::api::{chats, completions, settings, status, tools, uploads};
+use crate::api::{chats, completions, memories, settings, status, tools, uploads};
 use crate::config::AppConfig;
 use crate::db::Db;
 
@@ -73,6 +73,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/settings",
             get(settings::get_settings).put(settings::put_settings),
         )
+        .route(
+            "/api/memories",
+            get(memories::list_memories).post(memories::add_memory),
+        )
+        .route("/api/memories/{id}", delete(memories::delete_memory))
         .route("/api/status", get(status::status))
         .route("/api/image", get(tools::image_proxy))
         // Uploads are bounded by the configured cap; 0 rejects every upload

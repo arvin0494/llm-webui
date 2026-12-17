@@ -1,6 +1,7 @@
 // API route modules, one file per resource area.
 pub mod chats;
 pub mod completions;
+pub mod memories;
 pub mod settings;
 pub mod status;
 pub mod tools;

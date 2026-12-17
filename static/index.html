@@ -110,6 +110,16 @@
       </div>
     </section>
     <section>
+      <h3>Memory</h3>
+      <div id="memList"></div>
+      <div class="field row">
+        <input type="text" id="memInput" placeholder="Remember something… (e.g. prefers Rust)" maxlength="500">
+        <button id="memAdd" class="ghostBtn">Add</button>
+      </div>
+      <div id="memStatus" class="memStatus"></div>
+      <p class="note">Injected into the system prompt of every chat, newest first (up to ~2000 characters). Never sent as chat messages.</p>
+    </section>
+    <section>
       <h3>Appearance</h3>
       <div class="field"><label for="aWidth">Chat width</label>
         <select id="aWidth">

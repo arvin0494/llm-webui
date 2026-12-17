@@ -35,7 +35,17 @@ CREATE TABLE IF NOT EXISTS attachments (
   file_path TEXT NOT NULL,
   original_name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  text TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'manual',
+  created_at INTEGER NOT NULL
+);
 ";
+// The memories table joins SCHEMA on purpose: CREATE TABLE IF NOT EXISTS is
+// this codebase's guarded creation for new tables (old databases gain it at
+// the next startup, in place); the pragma_table_info migrate() below exists
+// for adding columns to tables that already exist.
 
 /// Upgrade databases written before a column existed. CREATE TABLE IF NOT
 /// EXISTS never touches an existing table, so new columns are added here,
@@ -108,6 +118,15 @@ pub struct MessageRow {
     pub meta: Option<String>,
     pub created_at: i64,
     pub attachments: Vec<AttachmentRow>,
+}
+
+#[derive(Serialize)]
+pub struct MemoryRow {
+    pub id: i64,
+    pub text: String,
+    /// 'manual' (typed in Settings) or 'auto' (extracted after a turn).
+    pub source: String,
+    pub created_at: i64,
 }
 
 #[derive(Serialize)]
@@ -390,6 +409,49 @@ impl Db {
         })
         .optional()
     }
+
+    /// Durable facts about the user, newest first (same-millisecond inserts
+    /// fall back to id order). Injected into the system prompt of every
+    /// completion; never stored as chat messages.
+    pub fn list_memories(&self) -> rusqlite::Result<Vec<MemoryRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, text, source, created_at FROM memories ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(MemoryRow {
+                id: r.get("id")?,
+                text: r.get("text")?,
+                source: r.get("source")?,
+                created_at: r.get("created_at")?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Store one memory ('manual' or 'auto' source) and return the row as
+    /// stored, so callers can echo it without a second query.
+    pub fn add_memory(&self, text: &str, source: &str) -> rusqlite::Result<MemoryRow> {
+        let conn = self.lock();
+        let now = now_millis();
+        conn.execute(
+            "INSERT INTO memories (text, source, created_at) VALUES (?1, ?2, ?3)",
+            params![text, source, now],
+        )?;
+        Ok(MemoryRow {
+            id: conn.last_insert_rowid(),
+            text: text.to_string(),
+            source: source.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Delete one memory; false when the id does not exist.
+    pub fn delete_memory(&self, id: i64) -> rusqlite::Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
 }
 
 fn attachment_from_row(r: &rusqlite::Row) -> rusqlite::Result<AttachmentRow> {
@@ -558,6 +620,25 @@ mod tests {
         let detail = db.get_chat(chat.id).expect("get").expect("detail");
         assert_eq!(detail.chat.system_prompt.as_deref(), Some("sys"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memories_newest_first_and_delete() {
+        let db = temp_db("memories");
+        let a = db.add_memory("likes coffee", "manual").expect("add a");
+        let b = db.add_memory("uses arch", "auto").expect("add b");
+        assert_eq!(a.source, "manual");
+        let list = db.list_memories().expect("list");
+        assert_eq!(list.len(), 2);
+        // Newest first; same-millisecond inserts fall back to id order.
+        assert_eq!(list[0].id, b.id);
+        assert_eq!(list[0].source, "auto");
+        assert_eq!(list[1].id, a.id);
+        assert!(db.delete_memory(b.id).expect("delete"));
+        assert!(!db.delete_memory(b.id).expect("delete again"));
+        let list2 = db.list_memories().expect("list2");
+        assert_eq!(list2.len(), 1);
+        assert_eq!(list2[0].id, a.id);
     }
 
     #[test]
