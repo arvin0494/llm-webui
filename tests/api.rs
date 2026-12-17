@@ -3756,3 +3756,34 @@ async fn auth_token_can_be_changed_and_cleared_over_the_api() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+
+/// Server-reported usage wins over the character estimate, and the done
+/// event marks the count exact.
+#[tokio::test]
+async fn usage_tokens_drive_tokps() {
+    let dir = temp_dir("usage-tokens");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello world this is a longer answer\"}}]}".into(),
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":42,\"total_tokens\":51}}".into(),
+        "data: [DONE]".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    let sse = resp.text().await.expect("body");
+    assert!(sse.contains("\"tokens\":42"), "usage count used: {sse}");
+    assert!(sse.contains("\"exact\":true"), "marked exact: {sse}");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

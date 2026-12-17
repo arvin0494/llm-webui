@@ -131,8 +131,15 @@ struct Relay {
     buffer: Vec<u8>,
     queue: VecDeque<Event>,
     phase: Phase,
-    tokens: u32,
+    /// Server-reported completion tokens (usage chunk), summed over tool
+    /// rounds. Zero when the server never reports usage.
+    usage_tokens: u64,
+    /// Generated characters (content + reasoning) for the fallback estimate.
+    gen_chars: usize,
     start: Instant,
+    /// First generated token: tok/s measures decode from here, excluding
+    /// prefill/TTFT and tool time before it.
+    first_token: Option<Instant>,
     db: Db,
     chat_id: i64,
     partial: Arc<Mutex<Partial>>,
@@ -229,6 +236,15 @@ impl Relay {
     /// and build the delta event. `None` when the chunk carries neither
     /// (role-only or finish chunks).
     fn delta_event(&mut self, v: &Value) -> Option<Event> {
+        // Usage arrives in a final chunk with empty choices (requested via
+        // stream_options.include_usage); capture before the delta gate.
+        if let Some(n) = v
+            .get("usage")
+            .and_then(|u| u.get("completion_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.usage_tokens += n;
+        }
         let delta = v.get("choices")?.get(0)?.get("delta")?;
         if self.tools_enabled {
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -269,10 +285,13 @@ impl Relay {
                 p.reasoning.push_str(r);
             }
         }
-        if content.is_some() {
-            // Rough token proxy: most OpenAI-compatible servers send one
-            // token per SSE chunk, so chunk count approximates token count.
-            self.tokens += 1;
+        // Fallback estimate only: chunk count is NOT token count (servers
+        // batch, and reasoning was uncounted). Characters/4 over content +
+        // reasoning is closer; server usage wins when reported.
+        self.gen_chars += content.map_or(0, |c| c.chars().count())
+            + reasoning.map_or(0, |r| r.chars().count());
+        if self.first_token.is_none() {
+            self.first_token = Some(Instant::now());
         }
         let mut obj = Map::new();
         if let Some(c) = content {
@@ -392,6 +411,7 @@ impl Relay {
             "model": self.model,
             "messages": self.messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
             "temperature": self.temperature,
             "top_p": self.top_p,
         });
@@ -408,6 +428,18 @@ impl Relay {
     /// message with its tok/s meta and queue the done event.
     fn finalize(&mut self) {
         let secs = self.start.elapsed().as_secs_f64();
+        // Decode time excludes prefill/TTFT; total time stays in the meta.
+        let decode_secs = self
+            .first_token
+            .map(|t| t.elapsed().as_secs_f64())
+            .filter(|s| *s > 1e-6)
+            .unwrap_or(secs);
+        let exact = self.usage_tokens > 0;
+        let tokens = if exact {
+            self.usage_tokens
+        } else {
+            (self.gen_chars as u64).div_ceil(4)
+        };
         let mut answered = String::new();
         if let Some((content, reasoning)) = self.take_partial() {
             if !content.is_empty() || !reasoning.is_empty() {
@@ -416,12 +448,13 @@ impl Relay {
                 } else {
                     Some(reasoning)
                 };
-                let tokps = if secs > 1e-6 {
-                    self.tokens as f64 / secs
+                let tokps = if decode_secs > 1e-6 {
+                    tokens as f64 / decode_secs
                 } else {
-                    self.tokens as f64
+                    tokens as f64
                 };
-                let meta = format!("~{tokps:.1} tok/s · {secs:.1}s");
+                let approx = if exact { "" } else { "~" };
+                let meta = format!("{approx}{tokps:.1} tok/s · {secs:.1}s");
                 if let Err(e) = persist_assistant(
                     &self.db,
                     self.chat_id,
@@ -452,7 +485,7 @@ impl Relay {
             });
         }
         self.queue
-            .push_back(done_event(self.tokens, secs));
+            .push_back(done_event(tokens, decode_secs, secs, exact));
     }
 
     /// Transport broke mid-stream: keep what arrived (marked Interrupted) and
@@ -510,10 +543,11 @@ fn persist_assistant(
     }
 }
 
-fn done_event(tokens: u32, secs: f64) -> Event {
-    Event::default()
-        .event("done")
-        .data(json!({ "tokens": tokens, "seconds": secs }).to_string())
+fn done_event(tokens: u64, decode_secs: f64, total_secs: f64, exact: bool) -> Event {
+    Event::default().event("done").data(
+        json!({ "tokens": tokens, "seconds": decode_secs, "total_seconds": total_secs, "exact": exact })
+            .to_string(),
+    )
 }
 
 fn tool_event(name: &str, detail: &str, status: &str, images: &[Value]) -> Event {
@@ -762,6 +796,7 @@ pub async fn completions(
         "model": model,
         "messages": messages.clone(),
         "stream": true,
+        "stream_options": { "include_usage": true },
         "temperature": temperature,
         "top_p": top_p,
     });
@@ -802,8 +837,10 @@ pub async fn completions(
         buffer: Vec::new(),
         queue: VecDeque::new(),
         phase: Phase::Streaming,
-        tokens: 0,
+        usage_tokens: 0,
+        gen_chars: 0,
         start,
+        first_token: None,
         db: state.db.clone(),
         chat_id: id,
         partial: partial.clone(),

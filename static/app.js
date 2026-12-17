@@ -1259,7 +1259,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           keepScroll(() => {
           const tokens = d.tokens || 0, secs = d.seconds || 0;
           const tokps = secs > 0 ? tokens / secs : tokens;
-          meta.textContent = '~' + tokps.toFixed(1) + ' tok/s · ' + secs.toFixed(1) + 's';
+          meta.textContent = (d.exact ? '' : '~') + tokps.toFixed(1) + ' tok/s · ' + (d.total_seconds || secs).toFixed(1) + 's';
           finishThinking(think, reasoning);
           addRegen(row);
           pushAssistant(out, reasoning, meta.textContent);
