@@ -248,6 +248,14 @@ pub async fn spawn_mock_searxng(status: u16, json_body: &'static str) -> String 
             }),
         )
         .route(
+            "/thumb.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'></svg>",
+                )
+                    .into_response()
+        .route(
             "/img",
             get(|| async {
                 (

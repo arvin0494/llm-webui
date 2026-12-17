@@ -1724,3 +1724,105 @@ async fn fetch_url_image_reaches_model_as_vision() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn image_proxy_gates_scheme_host_and_content_type() {
+    let dir = temp_dir("image-proxy");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(200, r#"{"results":[]}"#).await;
+    cfg.searxng_url = searxng.clone();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let r = client
+        .get(format!("{app_url}/api/image"))
+        .query(&[("url", "file:///etc/passwd")])
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status(), 400, "non-http scheme refused");
+
+    let r = client
+        .get(format!("{app_url}/api/image"))
+        .query(&[("url", "http://127.0.0.1:9/x.svg")])
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status(), 403, "loopback outside SearXNG origin refused");
+
+    let r = client
+        .get(format!("{app_url}/api/image"))
+        .query(&[("url", format!("{searxng}/thumb.svg"))])
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status(), 200, "SearXNG-origin image allowed");
+    assert_eq!(
+        r.headers().get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml"),
+        "content-type passed through"
+    );
+    assert!(r.text().await.expect("body").contains("<svg"), "bytes proxied");
+
+    let r = client
+        .get(format!("{app_url}/api/image"))
+        .query(&[("url", format!("{searxng}/page"))])
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status(), 502, "non-image content-type refused");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn web_search_resolves_relative_thumbnail_src() {
+    let dir = temp_dir("rel-thumb");
+    let mut cfg = temp_config(&dir);
+    let searxng = spawn_mock_searxng(
+        200,
+        r#"{"results":[{"title":"Rel","url":"https://r.example","content":"snippet","thumbnail_src":"/img/thumb.png"}]}"#,
+    )
+    .await;
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        tool_round("web_search", "{\"query\":\"rel thumb\"}", ""),
+        text_round("done"),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    cfg.searxng_url = searxng.clone();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    let body = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "go", "web_search": true }))
+        .send()
+        .await
+        .expect("send")
+        .text()
+        .await
+        .expect("body");
+    let events = parse_sse(&body);
+    // Two tool events per call: "running" (no images yet) then the
+    // completion event carrying the strip thumbnails.
+    let tool = events
+        .iter()
+        .filter(|(e, _)| e == "tool")
+        .map(|(_, d)| d.clone())
+        .last()
+        .expect("tool events streamed");
+    let v: Value = serde_json::from_str(&tool).expect("tool json");
+    assert_eq!(v["status"], "done", "tool call succeeded: {tool}");
+    let imgs = v["images"].as_array().cloned().unwrap_or_default();
+    assert_eq!(imgs.len(), 1, "one thumbnail in strip: {tool}");
+    assert_eq!(
+        imgs[0]["thumb"],
+        format!("{searxng}/img/thumb.png"),
+        "relative thumbnail resolved against SearXNG origin"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
