@@ -2276,14 +2276,18 @@ async fn auto_extract_garbage_reply_changes_nothing() {
 
 
 /// Compaction merges duplicates/contradictions via the model reply and
-/// replaces the list; a manual fact that survives keeps its source.
+/// replaces the list. A stored manual fact the model returns verbatim keeps
+/// its source; a merged fact the model rephrases (no verbatim match) comes
+/// back as 'auto'.
 #[tokio::test]
 async fn memory_compaction_merges_and_keeps_manual() {
     let dir = temp_dir("mem-compact");
     let mut cfg = temp_config(&dir);
+    // The model merges the A15/A16 pair into one rephrased fact and keeps
+    // the Taglish fact verbatim.
     let (mock_url, _cap) = spawn_mock_upstream(MockMode::Extraction {
         chunks: vec![],
-        reply: "[\"Owns an ASUS TUF A16 laptop\", \"Prefers Taglish\"]".to_string(),
+        reply: "[\"Owns an ASUS TUF gaming laptop\", \"Prefers Taglish\"]".to_string(),
     })
     .await;
     cfg.base_url = mock_url;
@@ -2306,6 +2310,10 @@ async fn memory_compaction_merges_and_keeps_manual() {
     let manual: Vec<&Value> = mems.iter().filter(|m| m["source"] == "manual").collect();
     assert_eq!(manual.len(), 1);
     assert_eq!(manual[0]["text"], "Prefers Taglish");
+    // The rephrased merge matches no stored fact verbatim, so it is 'auto'.
+    let auto: Vec<&Value> = mems.iter().filter(|m| m["source"] == "auto").collect();
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0]["text"], "Owns an ASUS TUF gaming laptop");
 
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
