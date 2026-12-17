@@ -143,6 +143,9 @@ struct Relay {
     effort: String,
     searxng_url: String,
     tools_enabled: bool,
+    /// Settings toggle snapshotted at stream start: when true, finalize()
+    /// spawns the background memory extractor for this turn.
+    memory_auto_extract: bool,
     /// Upstream history, grown with assistant tool_calls + tool results.
     messages: Vec<Value>,
     tool_calls: Vec<ToolCallAcc>,
@@ -399,6 +402,7 @@ impl Relay {
     /// message with its tok/s meta and queue the done event.
     fn finalize(&mut self) {
         let secs = self.start.elapsed().as_secs_f64();
+        let mut answered = String::new();
         if let Some((content, reasoning)) = self.take_partial() {
             if !content.is_empty() || !reasoning.is_empty() {
                 let reasoning = if reasoning.is_empty() {
@@ -421,7 +425,24 @@ impl Relay {
                 ) {
                     tracing::warn!("failed to persist assistant message: {e}");
                 }
+                answered = content;
             }
+        }
+        // Auto-extract memories (Settings toggle): a background follow-up
+        // asking the same model for durable facts from this turn. It never
+        // blocks or delays the stream — only normal completions with real
+        // assistant text reach here; Stop, interrupts and upstream errors
+        // take other paths.
+        if self.memory_auto_extract && !answered.trim().is_empty() {
+            let db = self.db.clone();
+            let chat_id = self.chat_id;
+            let http = self.http.clone();
+            let url = self.url.clone();
+            let api_key = self.api_key.clone();
+            let model = self.model.clone();
+            tokio::spawn(async move {
+                memories::extract_and_store(db, chat_id, http, url, api_key, model, answered).await;
+            });
         }
         self.queue
             .push_back(done_event(self.tokens, secs));
@@ -586,7 +607,16 @@ pub async fn completions(
     state.db.touch_chat(id)?;
 
     // Snapshot the config; never hold the mutex across an await point.
-    let (base_url, api_key, temperature, top_p, effort, global_system, searxng_url) = {
+    let (
+        base_url,
+        api_key,
+        temperature,
+        top_p,
+        effort,
+        global_system,
+        searxng_url,
+        memory_auto_extract,
+    ) = {
         let cfg = state
             .config
             .lock()
@@ -599,6 +629,7 @@ pub async fn completions(
             cfg.effort.clone(),
             cfg.system_prompt.clone(),
             cfg.searxng_url.clone(),
+            cfg.memory_auto_extract,
         )
     };
 
@@ -754,6 +785,7 @@ pub async fn completions(
         effort,
         searxng_url,
         tools_enabled,
+        memory_auto_extract,
         messages,
         tool_calls: Vec::new(),
         rounds: 0,

@@ -146,6 +146,7 @@ async function loadSettings() {
   $('sEffort').value = s.effort || '';
   $('sSysPrompt').value = s.system_prompt || '';
   $('sSearxng').value = s.searxng_url || '';
+  $('sMemAuto').checked = !!s.memory_auto_extract;
 }
 
 async function saveSettings() {
@@ -157,6 +158,7 @@ async function saveSettings() {
     effort: $('sEffort').value,
     system_prompt: $('sSysPrompt').value,
     searxng_url: $('sSearxng').value.trim(),
+    memory_auto_extract: $('sMemAuto').checked,
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key

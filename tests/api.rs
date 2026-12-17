@@ -2075,3 +2075,201 @@ async fn memory_injection_cap_respected() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Wait for the background extractor to store at least `want` 'auto' rows —
+/// it runs after the done event, so tests must not race it.
+async fn wait_auto_memories(client: &reqwest::Client, app_url: &str, want: usize) -> Vec<Value> {
+    for _ in 0..100 {
+        let mems: Vec<Value> = client
+            .get(format!("{app_url}/api/memories"))
+            .send()
+            .await
+            .expect("list")
+            .json()
+            .await
+            .expect("list json");
+        if mems.iter().filter(|m| m["source"] == "auto").count() >= want {
+            return mems;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("auto-extracted memories did not arrive within 5s");
+}
+
+/// Wait until the mock upstream has seen at least `n` requests.
+async fn wait_captured(cap: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, n: usize) {
+    for _ in 0..100 {
+        if cap.lock().expect("cap").len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("upstream did not receive {n} requests within 5s");
+}
+
+#[tokio::test]
+async fn auto_extract_stores_deduped_facts() {
+    let dir = temp_dir("mem-auto");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Extraction {
+        chunks: vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into()],
+        // Prose around the array; one duplicate of the stored memory (twice,
+        // in different cases); four new facts — only the first three fit
+        // under the per-turn cap.
+        reply: "Sure! [\"Name is Arvin\", \"Uses Arch Linux\", \"uses arch linux\", \
+                \"Fourth fact\", \"Fifth fact\", \"Sixth fact\"]"
+            .to_string(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    cfg.memory_auto_extract = true;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    // An existing memory the extractor must not repeat.
+    add_memory(&client, &app_url, "Uses Arch Linux").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    let sse = resp.text().await.expect("body");
+    assert!(sse.contains("event: done"), "completion finished: {sse}");
+
+    let mems = wait_auto_memories(&client, &app_url, 3).await;
+    let mut auto: Vec<String> = mems
+        .iter()
+        .filter(|m| m["source"] == "auto")
+        .map(|m| m["text"].as_str().expect("text").to_string())
+        .collect();
+    auto.sort();
+    // Deduped against the stored memory, capped at three new facts.
+    assert_eq!(auto, ["Fifth fact", "Fourth fact", "Name is Arvin"]);
+    assert_eq!(mems.len(), 4, "three auto + one manual");
+    assert!(
+        !mems
+            .iter()
+            .any(|m| m["text"] == "Sixth fact" || m["text"] == "Uses Arch Linux auto"),
+        "cap and dedupe held"
+    );
+
+    // The extraction call: non-streaming, deterministic, carrying the turn
+    // and the existing memories — and exactly two upstream requests in all.
+    wait_captured(&cap, 2).await;
+    let bodies = cap.lock().expect("cap");
+    assert_eq!(bodies.len(), 2, "completion + one extraction call");
+    let payload: Value = serde_json::from_str(&bodies[1]).expect("extraction json");
+    assert_eq!(payload["stream"], json!(false));
+    assert_eq!(payload["temperature"], json!(0));
+    let msgs = payload["messages"].as_array().expect("messages");
+    assert_eq!(msgs[0]["role"], "system");
+    assert!(msgs[0]["content"]
+        .as_str()
+        .expect("sys")
+        .contains("JSON array"));
+    let user_msg = msgs[1]["content"].as_str().expect("user msg");
+    assert!(user_msg.contains("User: hi"));
+    assert!(user_msg.contains("Assistant: ok"));
+    assert!(
+        user_msg.contains("Uses Arch Linux"),
+        "existing memories included"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn auto_extract_off_means_no_extraction_call() {
+    let dir = temp_dir("mem-auto-off");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    // Default is off; state it explicitly anyway.
+    cfg.memory_auto_extract = false;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    let sse = resp.text().await.expect("body");
+    assert!(sse.contains("event: done"), "completion finished: {sse}");
+
+    // Grace period: an extraction request would have landed by now.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(cap.lock().expect("cap").len(), 1, "no extraction call");
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert!(mems.is_empty());
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn auto_extract_garbage_reply_changes_nothing() {
+    let dir = temp_dir("mem-auto-garbage");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Extraction {
+        chunks: vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into()],
+        // No JSON array anywhere: extraction must store nothing and log only.
+        reply: "I found nothing memorable in this turn.".to_string(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    cfg.memory_auto_extract = true;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("send");
+    let sse = resp.text().await.expect("body");
+    assert!(sse.contains("event: done"), "completion unaffected: {sse}");
+
+    // The assistant turn persisted normally, and the extractor did run
+    // (second request captured) without storing anything.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["messages"].as_array().expect("msgs").len(), 2);
+    wait_captured(&cap, 2).await;
+
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert!(mems.is_empty(), "garbage extraction stored nothing");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

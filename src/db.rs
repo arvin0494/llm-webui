@@ -452,6 +452,19 @@ impl Db {
         let n = conn.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
+
+    /// The most recent user message of a chat — the user side of the latest
+    /// exchange, used by the background memory extractor.
+    pub fn last_user_message(&self, chat_id: i64) -> rusqlite::Result<Option<String>> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT content FROM messages WHERE chat_id = ?1 AND role = 'user' \
+             ORDER BY id DESC LIMIT 1",
+            params![chat_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    }
 }
 
 fn attachment_from_row(r: &rusqlite::Row) -> rusqlite::Result<AttachmentRow> {
@@ -620,6 +633,23 @@ mod tests {
         let detail = db.get_chat(chat.id).expect("get").expect("detail");
         assert_eq!(detail.chat.system_prompt.as_deref(), Some("sys"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_user_message_is_the_latest_one() {
+        let db = temp_db("last-user");
+        let chat = db.create_chat("m", None).expect("create");
+        assert!(db.last_user_message(chat.id).expect("none yet").is_none());
+        db.add_message(chat.id, "user", "first", None, None)
+            .expect("msg 1");
+        db.add_message(chat.id, "assistant", "reply", None, None)
+            .expect("msg 2");
+        db.add_message(chat.id, "user", "second", None, None)
+            .expect("msg 3");
+        assert_eq!(
+            db.last_user_message(chat.id).expect("latest"),
+            Some("second".to_string())
+        );
     }
 
     #[test]

@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub system_prompt: String,
     /// SearXNG base URL for the web_search tool; empty disables web search.
     pub searxng_url: String,
+    /// After each normally-finalized turn, ask the model for new durable
+    /// facts about the user and store them (source 'auto'). Off by default.
+    pub memory_auto_extract: bool,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -43,6 +46,7 @@ impl Default for AppConfig {
             effort: String::new(),
             system_prompt: String::new(),
             searxng_url: String::new(),
+            memory_auto_extract: false,
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -66,6 +70,13 @@ struct FileConfig {
     llm: LlmSec,
     #[serde(default)]
     search: SearchSec,
+    #[serde(default)]
+    memory: MemorySec,
+}
+
+#[derive(Default, Deserialize)]
+struct MemorySec {
+    auto_extract: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -96,6 +107,12 @@ struct OutConfig {
     server: OutServer,
     llm: OutLlm,
     search: OutSearch,
+    memory: OutMemory,
+}
+
+#[derive(Serialize)]
+struct OutMemory {
+    auto_extract: bool,
 }
 
 #[derive(Serialize)]
@@ -165,6 +182,20 @@ fn env_path(key: &str, current: PathBuf) -> PathBuf {
         .unwrap_or(current)
 }
 
+fn env_bool(key: &str, current: bool) -> bool {
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => {
+                eprintln!("invalid {key}='{v}': expected a boolean");
+                std::process::exit(2);
+            }
+        },
+        _ => current,
+    }
+}
+
 impl AppConfig {
     /// Defaults <- config.toml (if present) <- env overrides (env wins).
     pub fn load() -> AppConfig {
@@ -208,6 +239,9 @@ impl AppConfig {
                         if let Some(u) = file.search.searxng_url {
                             cfg.searxng_url = u;
                         }
+                        if let Some(b) = file.memory.auto_extract {
+                            cfg.memory_auto_extract = b;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -238,6 +272,7 @@ impl AppConfig {
         cfg.effort = env_str("LLMWEBUI_EFFORT", cfg.effort);
         cfg.system_prompt = env_str("LLMWEBUI_SYSTEM_PROMPT", cfg.system_prompt);
         cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
+        cfg.memory_auto_extract = env_bool("LLMWEBUI_MEMORY_AUTO", cfg.memory_auto_extract);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
         cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
         cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
@@ -281,6 +316,9 @@ impl AppConfig {
             search: OutSearch {
                 searxng_url: self.searxng_url.clone(),
             },
+            memory: OutMemory {
+                auto_extract: self.memory_auto_extract,
+            },
         };
         let text = toml::to_string_pretty(&out)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -310,6 +348,7 @@ mod tests {
         assert_eq!(cfg.host, "0.0.0.0");
         assert_eq!(cfg.port, 7777);
         assert!(!cfg.api_key_from_env);
+        assert!(!cfg.memory_auto_extract);
     }
 
     #[test]
@@ -324,6 +363,7 @@ mod tests {
         cfg.temperature = 0.5;
         cfg.system_prompt = "answer briefly".into();
         cfg.searxng_url = "http://localhost:8888".into();
+        cfg.memory_auto_extract = true;
         cfg.save_llm().expect("save");
 
         // Reload the written file through the same parser the app uses.
@@ -334,6 +374,7 @@ mod tests {
         assert_eq!(file.llm.temperature, Some(0.5));
         assert_eq!(file.llm.system_prompt.as_deref(), Some("answer briefly"));
         assert_eq!(file.search.searxng_url.as_deref(), Some("http://localhost:8888"));
+        assert_eq!(file.memory.auto_extract, Some(true));
         assert_eq!(file.server.port, Some(7777));
         let _ = std::fs::remove_dir_all(&dir);
     }

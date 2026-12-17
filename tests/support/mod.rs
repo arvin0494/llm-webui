@@ -30,6 +30,27 @@ pub enum MockMode {
     /// One chunk-list per request, in order (tool-loop rounds); the last
     /// list repeats if more requests arrive.
     Sequence(Vec<Vec<String>>),
+    /// Stream `chunks` for normal (streaming) requests; answer extraction
+    /// requests (top-level "stream": false) with a plain JSON body carrying
+    /// `reply` as the assistant message content.
+    Extraction { chunks: Vec<String>, reply: String },
+}
+
+/// SSE text for a chunk list, appending "data: [DONE]" when missing.
+fn chunks_to_sse(lines: &[String]) -> String {
+    let mut text = String::new();
+    let mut has_done = false;
+    for line in lines {
+        text.push_str(line);
+        text.push_str("\n\n");
+        if line.contains("[DONE]") {
+            has_done = true;
+        }
+    }
+    if !has_done {
+        text.push_str("data: [DONE]\n\n");
+    }
+    text
 }
 
 fn sse_body(text: &str) -> Response {
@@ -71,20 +92,22 @@ pub async fn spawn_mock_upstream(mode: MockMode) -> (String, Arc<Mutex<Vec<Strin
                     v.push(body.clone());
                 }
                 match &*m {
-                    MockMode::Chunks(lines) => {
-                        let mut text = String::new();
-                        let mut has_done = false;
-                        for line in lines {
-                            text.push_str(line);
-                            text.push_str("\n\n");
-                            if line.contains("[DONE]") {
-                                has_done = true;
-                            }
+                    MockMode::Chunks(lines) => sse_body(&chunks_to_sse(lines)),
+                    // Dispatch on the parsed top-level "stream" flag, not a
+                    // substring: chat text could otherwise fake the marker.
+                    MockMode::Extraction { chunks, reply } => {
+                        let streaming = serde_json::from_str::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|v| v.get("stream").and_then(serde_json::Value::as_bool))
+                            .unwrap_or(true);
+                        if streaming {
+                            sse_body(&chunks_to_sse(chunks))
+                        } else {
+                            Json(serde_json::json!({
+                                "choices": [{ "message": { "content": reply } }]
+                            }))
+                            .into_response()
                         }
-                        if !has_done {
-                            text.push_str("data: [DONE]\n\n");
-                        }
-                        sse_body(&text)
                     }
                     MockMode::Sequence(rounds) => {
                         let idx = {

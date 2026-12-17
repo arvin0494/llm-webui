@@ -8,8 +8,9 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::db::MemoryRow;
+use crate::db::{Db, MemoryRow};
 use crate::error::AppError;
 use crate::server::AppState;
 
@@ -90,6 +91,198 @@ pub fn injection_block(memories: &[MemoryRow]) -> Option<String> {
     Some(section)
 }
 
+/// Facts stored per turn from auto-extraction.
+const MAX_NEW_PER_TURN: usize = 3;
+
+const EXTRACT_SYSTEM: &str = "You are a memory extractor. You receive one conversation turn \
+and the facts already remembered about the user. Reply with ONLY a JSON array of short \
+strings: new durable facts about the user (stable preferences, identity, ongoing projects, \
+constraints). Exclude transient topics of the moment, facts about other people, and anything \
+already in the remembered list. If there are no new durable facts, reply []. \
+No prose, no markdown, no code fences.";
+
+/// Trim, cap like storage, and lowercase — the dedupe key for memory text.
+fn dedupe_key(text: &str) -> String {
+    text.trim()
+        .chars()
+        .take(MAX_MEMORY_CHARS)
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// The first top-level JSON array in `text` (quote- and escape-aware), as a
+/// &str slice. Model replies wrap the array in prose or code fences often
+/// enough that this scan, not a strict parse, is the front door.
+fn first_json_array(text: &str) -> Option<&str> {
+    let mut start: Option<usize> = None;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in text.as_bytes().iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start {
+                        // Both indices sit on ASCII characters, so the slice
+                        // boundaries are always valid UTF-8.
+                        return Some(&text[s..=i]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Background auto-extraction (Settings toggle): after a turn finalized
+/// normally, ask the same upstream — non-streaming, temperature 0, no tools —
+/// for NEW durable facts about the user from the last user+assistant exchange,
+/// dedupe them against what is already stored, and insert up to
+/// MAX_NEW_PER_TURN with source 'auto'.
+///
+/// Every failure mode — unreachable server, unparseable reply, no new facts —
+/// is silent by design (logged via tracing): extraction must never affect the
+/// chat itself, and it never runs tools or triggers further extractions.
+pub async fn extract_and_store(
+    db: Db,
+    chat_id: i64,
+    http: reqwest::Client,
+    url: String,
+    api_key: String,
+    model: String,
+    assistant_text: String,
+) {
+    // The user side of the turn comes from the database (a regenerate reuses
+    // the same last user message). An empty user turn has nothing to extract
+    // from — skip quietly.
+    let user_text = match db.last_user_message(chat_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("memory extraction: cannot read last user message: {e}");
+            return;
+        }
+    };
+    if user_text.trim().is_empty() {
+        return;
+    }
+    let existing = match db.list_memories() {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!("memory extraction: cannot read memories: {e}");
+            return;
+        }
+    };
+    let remember = injection_block(&existing).unwrap_or_else(|| "(nothing yet)".to_string());
+
+    let request = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": EXTRACT_SYSTEM },
+            { "role": "user", "content": format!(
+                "Conversation turn:\nUser: {user_text}\nAssistant: {assistant_text}\n\n\
+                 What you already remember about the user:\n{remember}\n\
+                 From this turn, list any NEW durable facts about the user — \
+                 stable preferences, identity, ongoing projects, constraints. \
+                 Skip transient topics of the moment, facts about other people, \
+                 and anything already listed above. Reply with ONLY a JSON array \
+                 of short strings, for example [\"fact one\", \"fact two\"], \
+                 or [] if there are no new durable facts."
+            ) },
+        ],
+        // Non-streaming and deterministic; deliberately tool-less so this
+        // call cannot spawn web searches or further extractions of its own.
+        "stream": false,
+        "temperature": 0,
+    });
+
+    let mut req = http.post(&url).json(&request);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(&api_key);
+    }
+    let response = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("memory extraction: upstream request failed: {e}");
+            return;
+        }
+    };
+    if !response.status().is_success() {
+        tracing::warn!("memory extraction: upstream returned {}", response.status());
+        return;
+    }
+    let body: Value = match response.json().await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("memory extraction: unreadable reply: {e}");
+            return;
+        }
+    };
+    let reply = body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default();
+    let Some(array_str) = first_json_array(reply) else {
+        tracing::debug!("memory extraction: no JSON array in reply: {reply:?}");
+        return;
+    };
+    let parsed: Value = match serde_json::from_str(array_str) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("memory extraction: array did not parse: {e}");
+            return;
+        }
+    };
+    let Some(items) = parsed.as_array() else {
+        return;
+    };
+
+    // Dedupe case-insensitively against stored memories and within the batch
+    // itself; truncate to the cap; keep at most MAX_NEW_PER_TURN new facts.
+    let mut seen: std::collections::HashSet<String> =
+        existing.iter().map(|m| dedupe_key(&m.text)).collect();
+    let mut stored = 0;
+    for item in items {
+        if stored >= MAX_NEW_PER_TURN {
+            break;
+        }
+        // Only string entries count; anything else is model noise.
+        let Some(text) = item.as_str() else {
+            continue;
+        };
+        let key = dedupe_key(text);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        let fact: String = text.trim().chars().take(MAX_MEMORY_CHARS).collect();
+        match db.add_memory(&fact, "auto") {
+            Ok(_) => {
+                stored += 1;
+                tracing::debug!("memory extraction: stored {fact:?}");
+            }
+            Err(e) => tracing::warn!("memory extraction: cannot store memory: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +326,31 @@ mod tests {
         // Newest first within the block.
         let first = block.lines().nth(1).expect("first entry");
         assert!(first.starts_with("- FACT-0 "));
+    }
+
+    #[test]
+    fn first_json_array_finds_the_array_anywhere() {
+        assert_eq!(first_json_array(r#"["a", "b"]"#), Some(r#"["a", "b"]"#));
+        // Prose around the array.
+        assert_eq!(
+            first_json_array("Sure! [\"a\"] hope that helps"),
+            Some(r#"["a"]"#)
+        );
+        // Code fences.
+        assert_eq!(first_json_array("```json\n[\"a\"]\n```"), Some(r#"["a"]"#));
+        // Brackets inside strings do not end the array.
+        assert_eq!(first_json_array(r#"["a [x] b"]"#), Some(r#"["a [x] b"]"#));
+        // The FIRST array wins when several appear.
+        assert_eq!(first_json_array(r#"["a"] then ["b"]"#), Some(r#"["a"]"#));
+        // No array, or an unclosed one.
+        assert_eq!(first_json_array("nothing memorable here"), None);
+        assert_eq!(first_json_array(r#"["unclosed"#), None);
+    }
+
+    #[test]
+    fn dedupe_key_is_trimmed_capped_and_case_insensitive() {
+        assert_eq!(dedupe_key("  Prefers Rust "), dedupe_key("prefers rust"));
+        let long = "x".repeat(600);
+        assert_eq!(dedupe_key(&long), dedupe_key(&format!("{long} tail")));
     }
 }

@@ -23,3 +23,9 @@ system_prompt = "" # global prompt for every chat; a chat may override it in the
 # instance must have the json format enabled (search.formats in settings.yml).
 # When SearXNG runs on another computer, use its LAN IP here.
 searxng_url = ""   # e.g. "http://localhost:8888"
+
+[memory]
+# After each turn, ask the model (in the background) for new durable facts
+# about you and store them (source "auto"). Off by default; the Settings
+# modal has a checkbox for this too.
+auto_extract = false

@@ -201,6 +201,8 @@ details.think .t { padding:0 12px 10px; color:var(--muted); font-size:13.5px; wh
 .memSrc { flex:0 0 auto; font-size:10.5px; color:var(--muted); border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
 .memDel { flex:0 0 auto; }
 .memStatus { font-size:12px; min-height:15px; margin:-4px 0 6px; }
+.memAutoRow { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin:2px 0 8px; cursor:pointer; }
+.memAutoRow input { accent-color:var(--accent); }
 .dangerBtn { background:transparent; border:1px solid var(--danger); color:var(--danger); border-radius:8px; padding:7px 13px; font-size:12.5px; cursor:pointer; }
 .dangerBtn:hover { background:rgba(248,113,113,.1); }
 

@@ -112,6 +112,9 @@ system_prompt = ""                       # global prompt; per-chat override in t
 
 [search]
 searxng_url = ""                         # e.g. "http://localhost:8888"; empty = web search off
+
+[memory]
+auto_extract = false                     # ask the model for new user facts after each turn
 ```
 
 Environment overrides:
@@ -127,6 +130,7 @@ Environment overrides:
 | `LLMWEBUI_EFFORT` | `[llm] effort` | |
 | `LLMWEBUI_SYSTEM_PROMPT` | `[llm] system_prompt` | |
 | `LLMWEBUI_SEARXNG_URL` | `[search] searxng_url` | empty disables web search |
+| `LLMWEBUI_MEMORY_AUTO` | `[memory] auto_extract` | `true/1/yes/on` or `false/0/no/off`; off by default |
 | `LLMWEBUI_DB_PATH` | SQLite file | default `data/app.db` |
 | `LLMWEBUI_DATA_DIR` | data directory | default `data` |
 | `LLMWEBUI_MAX_UPLOAD_MB` | upload cap | default 64; `0` rejects all uploads |
@@ -145,6 +149,20 @@ the answer; only the final answer is saved to history. The model server must
 support OpenAI-style `tools`/`tool_calls` (Qwen on Basalt/llama.cpp does).
 No MCP server is involved; on another computer this is just two URLs
 (`base_url` for the model, `searxng_url` for search).
+
+## Memory
+
+Durable facts about you (preferences, identity, projects, constraints) live
+in SQLite and are injected into the system prompt of every chat — newest
+first, up to ~2000 characters. Manage them in Settings → Memory: add, delete,
+and see whether each entry came from you (`manual`) or the extractor (`auto`).
+
+With auto-extract on (Settings checkbox or `[memory] auto_extract`), after
+each normally finished turn the app asks the same model in the background for
+new durable facts from that turn and stores up to three of them (deduplicated,
+capped at 500 characters each). Extraction never blocks or delays the reply,
+and silently does nothing when the model returns nothing usable. Memories are
+never sent as chat messages — only as part of the system prompt.
 
 ## Attachments
 
