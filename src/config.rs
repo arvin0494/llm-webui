@@ -18,6 +18,9 @@ pub struct AppConfig {
     /// Global system prompt prepended to every completion unless the chat
     /// carries its own (chats.system_prompt in the database).
     pub system_prompt: String,
+    /// Token context window the composer's meter estimates against; 0 hides
+    /// the meter. File/env only — not editable in the settings UI.
+    pub context_limit: u64,
     /// SearXNG base URL for the web_search tool; empty disables web search.
     pub searxng_url: String,
     /// After each normally-finalized turn, ask the model for new durable
@@ -45,6 +48,7 @@ impl Default for AppConfig {
             top_p: 0.95,
             effort: String::new(),
             system_prompt: String::new(),
+            context_limit: 200_000,
             searxng_url: String::new(),
             memory_auto_extract: false,
             db_path: PathBuf::from("data/app.db"),
@@ -99,6 +103,7 @@ struct LlmSec {
     top_p: Option<f64>,
     effort: Option<String>,
     system_prompt: Option<String>,
+    context_limit: Option<u64>,
 }
 
 // Serialization writes the full effective config (no Options).
@@ -135,6 +140,7 @@ struct OutLlm {
     top_p: f64,
     effort: String,
     system_prompt: String,
+    context_limit: u64,
 }
 
 // --- Env overlay helpers ---------------------------------------------------
@@ -236,6 +242,9 @@ impl AppConfig {
                         if let Some(s) = file.llm.system_prompt {
                             cfg.system_prompt = s;
                         }
+                        if let Some(c) = file.llm.context_limit {
+                            cfg.context_limit = c;
+                        }
                         if let Some(u) = file.search.searxng_url {
                             cfg.searxng_url = u;
                         }
@@ -271,6 +280,7 @@ impl AppConfig {
         cfg.top_p = env_f64("LLMWEBUI_TOP_P", cfg.top_p);
         cfg.effort = env_str("LLMWEBUI_EFFORT", cfg.effort);
         cfg.system_prompt = env_str("LLMWEBUI_SYSTEM_PROMPT", cfg.system_prompt);
+        cfg.context_limit = env_u64("LLMWEBUI_CONTEXT_LIMIT", cfg.context_limit);
         cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
         cfg.memory_auto_extract = env_bool("LLMWEBUI_MEMORY_AUTO", cfg.memory_auto_extract);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
@@ -312,6 +322,7 @@ impl AppConfig {
                 top_p: self.top_p,
                 effort: self.effort.clone(),
                 system_prompt: self.system_prompt.clone(),
+                context_limit: self.context_limit,
             },
             search: OutSearch {
                 searxng_url: self.searxng_url.clone(),
@@ -347,6 +358,7 @@ mod tests {
         assert_eq!(cfg.max_upload_mb, 64);
         assert_eq!(cfg.host, "0.0.0.0");
         assert_eq!(cfg.port, 7777);
+        assert_eq!(cfg.context_limit, 200_000);
         assert!(!cfg.api_key_from_env);
         assert!(!cfg.memory_auto_extract);
     }
@@ -364,6 +376,8 @@ mod tests {
         cfg.system_prompt = "answer briefly".into();
         cfg.searxng_url = "http://localhost:8888".into();
         cfg.memory_auto_extract = true;
+        // A settings save must not drop a hand-set context_limit from the file.
+        cfg.context_limit = 123_456;
         cfg.save_llm().expect("save");
 
         // Reload the written file through the same parser the app uses.
@@ -375,6 +389,7 @@ mod tests {
         assert_eq!(file.llm.system_prompt.as_deref(), Some("answer briefly"));
         assert_eq!(file.search.searxng_url.as_deref(), Some("http://localhost:8888"));
         assert_eq!(file.memory.auto_extract, Some(true));
+        assert_eq!(file.llm.context_limit, Some(123_456));
         assert_eq!(file.server.port, Some(7777));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -19,6 +19,9 @@ pub struct SettingsView {
     top_p: f64,
     effort: String,
     system_prompt: String,
+    /// Read-only over HTTP (config file / env only): the composer's meter
+    /// estimates against this window; 0 hides the meter.
+    context_limit: u64,
     searxng_url: String,
     memory_auto_extract: bool,
 }
@@ -63,6 +66,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         top_p: cfg.top_p,
         effort: cfg.effort.clone(),
         system_prompt: cfg.system_prompt.clone(),
+        context_limit: cfg.context_limit,
         searxng_url: cfg.searxng_url.clone(),
         memory_auto_extract: cfg.memory_auto_extract,
     }

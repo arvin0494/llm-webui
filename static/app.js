@@ -81,6 +81,8 @@ let chats = [];          // sidebar rows from the server
 let showArchived = false; // sidebar shows the archive instead of active chats
 let currentId = null;    // open chat id (null = welcome screen)
 let currentChat = null;  // open chat detail incl. working messages array
+let ctxLimit = 0;        // token context window for the meter; 0 hides it
+let globalSysPrompt = ''; // global prompt from the last settings fetch
 let currentSysPrompt = ''; // per-chat system prompt of the open chat ('' = global)
 let aborter = null;      // AbortController while a stream is in flight
 
@@ -192,6 +194,9 @@ async function loadSettings() {
   syncPresetPicker();
   $('sSearxng').value = s.searxng_url || '';
   $('sMemAuto').checked = !!s.memory_auto_extract;
+  ctxLimit = s.context_limit || 0;
+  globalSysPrompt = s.system_prompt || '';
+  updateCtxMeter();
 }
 
 async function saveSettings() {
@@ -215,6 +220,10 @@ async function saveSettings() {
   }
   closeSettings();
   updateSearchToggle(body.searxng_url);
+  // Blank prompt field means "keep" server-side; only a non-blank one changes
+  // what the meter estimates against.
+  if (body.system_prompt.trim()) globalSysPrompt = body.system_prompt;
+  updateCtxMeter();
   await probeStatus();
 }
 
@@ -402,6 +411,7 @@ $('saveSysPrompt').onclick = async () => {
   currentSysPrompt = val.trim() ? val : '';
   if (currentChat) currentChat.system_prompt = currentSysPrompt || null;
   updateSysPromptBtn();
+  updateCtxMeter();
   closeSysDialog();
 };
 
@@ -519,6 +529,7 @@ function renderList() {
         currentId = null; currentChat = null;
         $('msgs').innerHTML = ''; refreshWelcome();
         updateSysPromptBtn();
+        updateCtxMeter();
       }
       refreshList();
     };
@@ -549,6 +560,7 @@ $('newChat').onclick = () => {
   // never leaves an empty "Untitled" chat behind in the list.
   currentId = null; currentChat = null; currentSysPrompt = '';
   updateSysPromptBtn();
+  updateCtxMeter();
   $('msgs').innerHTML = '';
   refreshWelcome();
   renderList();
@@ -664,6 +676,65 @@ async function forkMessage(row) {
     alert('Fork failed: ' + e.message);
   }
 }
+// --- context meter -----------------------------------------------------------
+// Rough estimate of what the next upstream request would carry, mirroring the
+// payload completions.rs assembles: the effective system prompt, the active
+// history, placeholder lines for older turns' attachments, and a fixed rough
+// allowance for the latest turn's media. chars/4 is the classic rough token
+// estimate — the server's real count depends on its tokenizer, so treat this
+// as a gauge, not a measurement. The memory-injection block and tool schemas
+// ride upstream too but are not counted (small, server-rendered).
+const MEDIA_TOKEN_ALLOWANCE = 1000; // rough fixed cost per image/video attachment
+
+function fmtTokens(n) {
+  if (n >= 1e6) return +(n / 1e6).toFixed(1) + 'M';
+  if (n >= 1000) return Math.round(n / 1000) + 'k';
+  return String(Math.round(n));
+}
+
+function estimateContextTokens() {
+  const perChat = (currentChat && currentChat.system_prompt ? String(currentChat.system_prompt) : '').trim();
+  let chars = (perChat || globalSysPrompt.trim()).length;
+  const msgs = (currentChat && currentChat.messages) || [];
+  let lastUser = -1;
+  msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
+  let media = 0;
+  msgs.forEach((m, i) => {
+    if (m.role !== 'user' && m.role !== 'assistant') return;
+    const atts = m.attachments || [];
+    if (m.role === 'user' && atts.length) {
+      if (i === lastUser) {
+        // Latest turn: text counts as text, each attachment as the allowance.
+        if ((m.content || '').trim()) chars += (m.content || '').length;
+        media += atts.length * MEDIA_TOKEN_ALLOWANCE;
+      } else {
+        // Older turns degrade to placeholder lines, exactly as upstream sees them.
+        let text = m.content || '';
+        for (const a of atts) {
+          if (text) text += '\n';
+          text += '[' + a.kind + ' attachment from an earlier turn: ' + a.original_name +
+            ' — you already viewed it then; rely on your earlier description of it]';
+        }
+        chars += text.length;
+      }
+    } else {
+      chars += (m.content || '').length;
+    }
+  });
+  return Math.round(chars / 4) + media;
+}
+
+function updateCtxMeter() {
+  const el = $('ctxMeter');
+  if (!ctxLimit) { el.hidden = true; return; }
+  const est = estimateContextTokens();
+  const pct = est / ctxLimit * 100;
+  $('ctxFill').style.width = Math.min(100, pct) + '%';
+  $('ctxText').textContent = '~' + fmtTokens(est) + ' / ' + fmtTokens(ctxLimit);
+  el.classList.toggle('hot', pct > 80);
+  el.hidden = false;
+}
+
 function renderMessages(msgs) {
   const box = $('msgs'); box.innerHTML = '';
   for (const m of msgs) {
@@ -687,6 +758,7 @@ function renderMessages(msgs) {
   const lastA = [...box.querySelectorAll('.msgRow.assistant')].pop();
   if (lastA && !aborter) addRegen(lastA);
   refreshWelcome();
+  updateCtxMeter();
 }
 function refreshWelcome() { $('welcome').hidden = $('msgs').children.length > 0; }
 // Follow-the-bottom with a reader override: while generating, the view sticks
@@ -854,6 +926,7 @@ function addVariantSwitcher(row, variants) {
       const entry = currentChat.messages[mi];
       if (entry) Object.assign(entry, { content: v.content, reasoning: v.reasoning || null, meta: v.meta || null });
     }
+    updateCtxMeter();
     try {
       await api('PATCH', '/api/chats/' + currentId + '/messages/' + v.id + '/activate');
     } catch (e) { alert('Could not switch version: ' + e.message); }
@@ -920,6 +993,7 @@ $('deleteAll').onclick = async () => {
   currentId = null; currentChat = null;
   $('msgs').innerHTML = ''; refreshWelcome();
   updateSysPromptBtn();
+  updateCtxMeter();
   refreshList();
   closeSettings();
 };
@@ -1018,7 +1092,13 @@ async function send() {
   $('input').value = ''; autosize();
   const row = addMsg('user', text);
   for (const s of staged) addMedia(row, s.kind, s.url);
-  currentChat.messages.push({ role: 'user', content: text });
+  // Mirror the server's attachment rows locally so the context meter can
+  // count this turn's media without waiting for a re-fetch.
+  currentChat.messages.push({
+    role: 'user', content: text,
+    attachments: staged.map(s => ({ kind: s.kind, original_name: s.name })),
+  });
+  updateCtxMeter();
   // The user row is committed the moment it renders, so clear the preview
   // strip now: the upstream can take a long time before it starts streaming
   // (e.g. video encoding), and the strip must not linger above the composer
@@ -1049,12 +1129,14 @@ function regenerate() {
   // the server truncates its own rows after the last user message too.
   for (let i = rows.length - 1; i > lastUser; i--) rows[i].remove();
   if (currentChat) currentChat.messages = currentChat.messages.slice(0, lastUser + 1);
+  updateCtxMeter();
   streamCompletion(lastUserText, true);
 }
 
 function pushAssistant(content, reasoning, meta) {
   if (!currentChat) return;
   currentChat.messages.push({ role: 'assistant', content, reasoning: reasoning || null, meta: meta || null });
+  updateCtxMeter();
 }
 
 async function streamCompletion(userText, regenerate, attachmentIds) {
@@ -1342,6 +1424,9 @@ window.addEventListener('keydown', e => {
     const s = await api('GET', '/api/settings');
     if (!$('model').value.trim() && s.model) setModel(s.model);
     updateSearchToggle(s.searxng_url);
+    ctxLimit = s.context_limit || 0;
+    globalSysPrompt = s.system_prompt || '';
+    updateCtxMeter();
   } catch (e) {
     /* header stays empty; the probe prefills from the server list */
   }

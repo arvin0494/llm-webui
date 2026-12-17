@@ -17,6 +17,7 @@ temperature = 0.75
 top_p = 0.95
 effort = ""        # "" | low | medium | high
 system_prompt = "" # global prompt for every chat; a chat may override it in the UI
+context_limit = 200000 # token window for the composer's estimate meter; 0 hides it
 
 [search]
 # SearXNG base URL for the web_search tool (empty = web search off). The

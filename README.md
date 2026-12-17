@@ -25,6 +25,8 @@ binary.
   (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)
 - Image/video attachments (latest turn sent to the model; older ones become
   placeholders), Range-capable attachment serving for video seeking
+- Context meter under the composer: rough token estimate against the
+  configured context window (`context_limit`; 0 hides it, orange past 80%)
 - Optional web search via SearXNG (below), memory (below)
 - Appearance settings per browser: chat width, font (sans/serif/mono/
   Claude-like serif/Fira Code), size, weight, UI scale, and the default
@@ -131,6 +133,7 @@ temperature = 0.75
 top_p = 0.95
 effort = ""                              # "" | low | medium | high
 system_prompt = ""                       # global prompt; per-chat override in the UI
+context_limit = 200000                    # context window for the estimate meter; 0 hides it
 
 [search]
 searxng_url = ""                         # e.g. "http://localhost:8888"; empty = web search off
@@ -151,6 +154,7 @@ Environment overrides:
 | `LLMWEBUI_TOP_P` | `[llm] top_p` | 0.0–1.0 |
 | `LLMWEBUI_EFFORT` | `[llm] effort` | |
 | `LLMWEBUI_SYSTEM_PROMPT` | `[llm] system_prompt` | |
+| `LLMWEBUI_CONTEXT_LIMIT` | `[llm] context_limit` | 0 hides the meter |
 | `LLMWEBUI_SEARXNG_URL` | `[search] searxng_url` | empty disables web search |
 | `LLMWEBUI_MEMORY_AUTO` | `[memory] auto_extract` | `true/1/yes/on` or `false/0/no/off`; off by default |
 | `LLMWEBUI_DB_PATH` | SQLite file | default `data/app.db` |
