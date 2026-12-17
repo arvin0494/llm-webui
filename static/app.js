@@ -94,6 +94,42 @@ $('webSearchToggle').onclick = () => {
   updateSearchToggle('x'); // non-empty: keep visible, just restyle
 };
 
+// --- appearance ---------------------------------------------------------------
+// Per-browser only (localStorage): width/font/size/weight/scale are about
+// this screen, not the server. Applied instantly on change, no Save needed.
+const FONTS = {
+  sans: 'system-ui,"Segoe UI",sans-serif',
+  serif: 'Georgia,"Times New Roman",serif',
+  mono: 'ui-monospace,"Cascadia Code",Consolas,monospace',
+};
+const appearance = Object.assign(
+  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100 },
+  JSON.parse(localStorage.getItem('llmwebui-appearance') || '{}')
+);
+function applyAppearance() {
+  const r = document.documentElement.style;
+  r.setProperty('--chat-width', appearance.width);
+  r.setProperty('--font-body', FONTS[appearance.font] || FONTS.sans);
+  r.setProperty('--msg-size', appearance.size + 'px');
+  r.setProperty('--msg-weight', appearance.weight);
+  document.body.style.zoom = appearance.scale + '%';
+  localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance));
+  $('aWidth').value = appearance.width;
+  $('aFont').value = appearance.font;
+  $('aSize').value = appearance.size;
+  $('aSizeVal').textContent = appearance.size + 'px';
+  $('aWeight').value = appearance.weight;
+  $('aWeightVal').textContent = appearance.weight;
+  $('aScale').value = appearance.scale;
+  $('aScaleVal').textContent = appearance.scale + '%';
+}
+$('aWidth').onchange = e => { appearance.width = e.target.value; applyAppearance(); };
+$('aFont').onchange = e => { appearance.font = e.target.value; applyAppearance(); };
+$('aSize').oninput = e => { appearance.size = parseFloat(e.target.value); applyAppearance(); };
+$('aWeight').oninput = e => { appearance.weight = parseInt(e.target.value, 10); applyAppearance(); };
+$('aScale').oninput = e => { appearance.scale = parseInt(e.target.value, 10); applyAppearance(); };
+applyAppearance();
+
 // --- settings modal + server status -----------------------------------------
 // The browser never talks to the LLM server directly (CORS + key exposure):
 // every probe and save goes through our backend, which holds the key.

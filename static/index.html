@@ -110,6 +110,27 @@
       </div>
     </section>
     <section>
+      <h3>Appearance</h3>
+      <div class="field"><label for="aWidth">Chat width</label>
+        <select id="aWidth">
+          <option value="46rem">Normal</option>
+          <option value="64rem">Wide</option>
+          <option value="92%">Full</option>
+        </select>
+      </div>
+      <div class="field"><label for="aFont">Font</label>
+        <select id="aFont">
+          <option value="sans">Sans</option>
+          <option value="serif">Serif</option>
+          <option value="mono">Monospace</option>
+        </select>
+      </div>
+      <div class="field"><label for="aSize">Font size</label><input type="range" id="aSize" min="13" max="20" step="0.5"><span class="num" id="aSizeVal"></span></div>
+      <div class="field"><label for="aWeight">Font weight</label><input type="range" id="aWeight" min="300" max="700" step="50"><span class="num" id="aWeightVal"></span></div>
+      <div class="field"><label for="aScale">UI scale</label><input type="range" id="aScale" min="85" max="125" step="5"><span class="num" id="aScaleVal"></span></div>
+      <p class="note">Appearance applies instantly and is saved in this browser only.</p>
+    </section>
+    <section>
       <h3>Data</h3>
       <p class="note">Chats are saved on the server (SQLite under data/). Export a chat as Markdown for a file backup.</p>
       <button id="deleteAll" class="dangerBtn">Delete all chats</button>
