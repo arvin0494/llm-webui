@@ -108,7 +108,7 @@ const FONTS = {
   fira: '"Fira Code",ui-monospace,"Cascadia Code",Consolas,monospace',
 };
 const appearance = Object.assign(
-  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: false },
+  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinkingV2: true },
   JSON.parse(localStorage.getItem('llmwebui-appearance') || '{}')
 );
 function applyAppearance() {
@@ -127,7 +127,7 @@ function applyAppearance() {
   $('aWeightVal').textContent = appearance.weight;
   $('aScale').value = appearance.scale;
   $('aScaleVal').textContent = appearance.scale + '%';
-  $('aThinkCollapse').checked = !!appearance.collapseThinking;
+  $('aThinkCollapse').checked = !!appearance.collapseThinkingV2;
 }
 $('aWidth').onchange = e => { appearance.width = e.target.value; applyAppearance(); };
 $('aFont').onchange = e => { appearance.font = e.target.value; applyAppearance(); };
@@ -135,10 +135,10 @@ $('aSize').oninput = e => { appearance.size = parseFloat(e.target.value); applyA
 $('aWeight').oninput = e => { appearance.weight = parseInt(e.target.value, 10); applyAppearance(); };
 $('aScale').oninput = e => { appearance.scale = parseInt(e.target.value, 10); applyAppearance(); };
 $('aThinkCollapse').onchange = e => {
-  appearance.collapseThinking = e.target.checked;
+  appearance.collapseThinkingV2 = e.target.checked;
   applyAppearance();
   // Apply to blocks already on screen too, not just the next render.
-  document.querySelectorAll('#msgs details.think').forEach(th => { th.open = !appearance.collapseThinking; });
+  document.querySelectorAll('#msgs details.think').forEach(th => { th.open = !appearance.collapseThinkingV2; });
 };
 applyAppearance();
 
@@ -612,7 +612,7 @@ function renderMessages(msgs) {
     if (m.reasoning && m.role === 'assistant') {
       const th = document.createElement('details'); th.className = 'think';
       // Resting state follows the appearance setting: open unless collapse is on.
-      th.open = !appearance.collapseThinking;
+      th.open = !appearance.collapseThinkingV2;
       th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
       th.querySelector('.t').textContent = m.reasoning;
       row.querySelector('.msgBody').prepend(th);
@@ -676,7 +676,7 @@ function keepScroll(fn) {
 // removed when there was no reasoning — matching how a saved message re-renders.
 function finishThinking(think, reasoning) {
   if (!reasoning) think.remove();
-  else { think.open = !appearance.collapseThinking; think.querySelector('.sumT').textContent = 'Reasoning'; }
+  else { think.open = !appearance.collapseThinkingV2; think.querySelector('.sumT').textContent = 'Reasoning'; }
 }
 
 // --- export / delete-all ------------------------------------------------------
