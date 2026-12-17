@@ -672,6 +672,11 @@ function addMsg(role, text, opts) {
   }
   const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
   acts.appendChild(cp);
+  if (role === 'assistant') {
+    const sp = document.createElement('button'); sp.className = 'iconBtn speakMsg'; sp.title = 'Read aloud'; sp.textContent = '🔊';
+    sp.onclick = () => speakText(row._raw || '');
+    acts.appendChild(sp);
+  }
   const fk = document.createElement('button'); fk.className = 'iconBtn forkMsg'; fk.title = 'Fork from here'; fk.innerHTML = I.fork;
   fk.onclick = () => forkMessage(row);
   acts.appendChild(fk);
@@ -1330,8 +1335,10 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
           meta.textContent = (d.exact ? '' : '~') + tokps.toFixed(1) + ' tok/s · ' + (d.total_seconds || secs).toFixed(1) + 's';
           finishThinking(think, reasoning);
           addRegen(row);
+          row._raw = out;
           pushAssistant(out, reasoning, meta.textContent);
           maybeAutoPreview(out); // full artifacts open the panel by themselves
+          if (voice.autoRead && out) speakText(out);
           });
         } else if (curEvent === 'error') {
           gotError = true;
@@ -1492,6 +1499,61 @@ function maybeAutoPreview(text) {
   const a = firstArtifactBlock(text);
   if (a) openPreview(a.kind, a.code);
 }
+
+// --- voice: dictation + read aloud (browser APIs, no server) -------------------
+const VOICE_KEY = 'llmwebui-voice';
+let voice = { lang: 'fil-PH', autoRead: false };
+try { voice = { ...voice, ...JSON.parse(localStorage.getItem(VOICE_KEY) || '{}') }; } catch {}
+function saveVoice() { try { localStorage.setItem(VOICE_KEY, JSON.stringify(voice)); } catch {} }
+$('vLang').value = voice.lang;
+$('vAutoRead').checked = !!voice.autoRead;
+$('vLang').onchange = e => { voice.lang = e.target.value; saveVoice(); };
+$('vAutoRead').onchange = e => { voice.autoRead = e.target.checked; saveVoice(); };
+
+function speakText(raw) {
+  if (!('speechSynthesis' in window)) { alert('This browser has no speech synthesis.'); return; }
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; } // toggle off
+  // Read prose, not markup: drop code fences, images, links keep their text.
+  const text = String(raw)
+    .replace(/```[\s\S]*?```/g, ' (code block) ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_`~-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return;
+  // Chunk by sentence: long single utterances stall in some browsers.
+  for (const part of text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text]) {
+    const u = new SpeechSynthesisUtterance(part.trim());
+    u.lang = voice.lang;
+    const v = speechSynthesis.getVoices().find(x => x.lang === voice.lang)
+      || speechSynthesis.getVoices().find(x => x.lang.startsWith(voice.lang.slice(0, 2)));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  }
+}
+
+let recog = null;
+$('micBtn').onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert('Voice input needs Chrome or Edge — this browser has no speech recognition.'); return; }
+  if (recog) { recog.stop(); return; }
+  recog = new SR();
+  recog.lang = voice.lang;
+  recog.interimResults = true;
+  recog.continuous = true;
+  const base = $('input').value ? $('input').value.replace(/\s*$/, ' ') : '';
+  $('micBtn').classList.add('recording');
+  recog.onresult = e => {
+    let heard = '';
+    for (const r of e.results) heard += r[0].transcript;
+    $('input').value = base + heard;
+    autosize();
+  };
+  recog.onerror = e => { if (e.error !== 'aborted') alert('Voice input: ' + e.error); };
+  recog.onend = () => { recog = null; $('micBtn').classList.remove('recording'); $('input').focus(); };
+  recog.start();
+};
 
 // --- shortcuts ---------------------------------------------------------------------
 window.addEventListener('keydown', e => {

@@ -60,6 +60,7 @@
         <textarea id="input" rows="1" placeholder="Message llm-webui…  (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
         <div class="cRow">
           <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
+          <button id="micBtn" class="iconBtn" title="Voice input" aria-label="Voice input">🎤</button>
           <button id="webSearchToggle" class="toolToggle" title="Web search (SearXNG)" aria-pressed="false" hidden>Web search</button>
           <input type="file" id="file" accept="image/*,video/*" multiple hidden>
           <div class="spacer"></div>
@@ -143,6 +144,18 @@
       <div class="field row"><button id="memCompact" class="ghostBtn">Compact memories</button></div>
       <div id="memStatus" class="memStatus"></div>
       <p class="note">Injected into the system prompt of every chat, newest first (up to ~2000 characters). Never sent as chat messages.</p>
+    </details>
+    <details class="setSec">
+      <summary>Voice</summary>
+      <div class="field"><label for="vLang">Language</label>
+        <select id="vLang">
+          <option value="fil-PH">Filipino (Taglish)</option>
+          <option value="en-PH">English (PH)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <label class="checkRow"><input type="checkbox" id="vAutoRead"> Read replies aloud automatically</label>
+      <p class="note">Uses the browser's built-in speech recognition and voices — nothing is sent to llm-webui's server. Recognition needs Chrome/Edge; Firefox may not support it.</p>
     </details>
     <details class="setSec">
       <summary>Appearance</summary>
