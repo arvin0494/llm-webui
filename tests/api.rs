@@ -3787,3 +3787,83 @@ async fn usage_tokens_drive_tokps() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Compaction folds older messages into a summary: upstream then sees the
+/// summary plus recent turns, originals stay in chat detail, undo restores.
+#[tokio::test]
+async fn compaction_summary_replaces_old_turns_upstream() {
+    let dir = temp_dir("compact");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Extraction {
+        chunks: vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into()],
+        reply: "SUMMARY-TEXT".to_string(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+    for i in 0..8 {
+        let resp = client
+            .post(format!("{app_url}/api/chats/{id}/completions"))
+            .json(&json!({ "text": format!("turn-{i}") }))
+            .send()
+            .await
+            .expect("send");
+        let _ = resp.text().await.expect("body");
+    }
+    // Too few fresh messages on a second compact is covered implicitly:
+    // 16 messages, keep 6 recent, summary covers 10.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/compact"))
+        .send()
+        .await
+        .expect("compact");
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = resp.json().await.expect("compact json");
+    assert_eq!(body["covered"], 10);
+    assert_eq!(body["compact_summary"], "SUMMARY-TEXT");
+
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["messages"].as_array().expect("msgs").len(), 16);
+
+    let before = cap.lock().expect("cap").len();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "next" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let bodies = cap.lock().expect("cap").clone();
+    let last = &bodies[before];
+    assert!(last.contains("SUMMARY-TEXT"), "summary upstream: {last}");
+    assert!(!last.contains("turn-0"), "old turns folded away: {last}");
+    assert!(last.contains("turn-7"), "recent turns kept: {last}");
+
+    let resp = client
+        .delete(format!("{app_url}/api/chats/{id}/compact"))
+        .send()
+        .await
+        .expect("undo");
+    assert_eq!(resp.status().as_u16(), 204);
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert!(detail["compact_summary"].is_null());
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

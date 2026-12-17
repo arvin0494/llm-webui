@@ -26,6 +26,9 @@ pub struct AppConfig {
     /// After each normally-finalized turn, ask the model for new durable
     /// facts about the user and store them (source 'auto'). Off by default.
     pub memory_auto_extract: bool,
+    /// Compact automatically before a turn when the estimated context
+    /// passes 70% of context_limit. Off by default.
+    pub compact_auto: bool,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -58,6 +61,7 @@ impl Default for AppConfig {
             context_limit: 200_000,
             searxng_url: String::new(),
             memory_auto_extract: false,
+            compact_auto: false,
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -85,6 +89,13 @@ struct FileConfig {
     search: SearchSec,
     #[serde(default)]
     memory: MemorySec,
+    #[serde(default)]
+    compact: CompactSec,
+}
+
+#[derive(Default, Deserialize)]
+struct CompactSec {
+    auto: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -123,6 +134,12 @@ struct OutConfig {
     llm: OutLlm,
     search: OutSearch,
     memory: OutMemory,
+    compact: OutCompact,
+}
+
+#[derive(Serialize)]
+struct OutCompact {
+    auto: bool,
 }
 
 #[derive(Serialize)]
@@ -265,6 +282,9 @@ impl AppConfig {
                         if let Some(b) = file.memory.auto_extract {
                             cfg.memory_auto_extract = b;
                         }
+                        if let Some(b) = file.compact.auto {
+                            cfg.compact_auto = b;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -306,6 +326,7 @@ impl AppConfig {
         cfg.context_limit = env_u64("LLMWEBUI_CONTEXT_LIMIT", cfg.context_limit);
         cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
         cfg.memory_auto_extract = env_bool("LLMWEBUI_MEMORY_AUTO", cfg.memory_auto_extract);
+        cfg.compact_auto = env_bool("LLMWEBUI_COMPACT_AUTO", cfg.compact_auto);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
         cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
         cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
@@ -359,6 +380,9 @@ impl AppConfig {
             },
             memory: OutMemory {
                 auto_extract: self.memory_auto_extract,
+            },
+            compact: OutCompact {
+                auto: self.compact_auto,
             },
         };
         let text = toml::to_string_pretty(&out)

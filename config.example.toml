@@ -35,3 +35,9 @@ searxng_url = ""   # e.g. "http://localhost:8888"
 # about you and store them (source "auto"). Off by default; the Settings
 # modal has a checkbox for this too.
 auto_extract = false
+
+[compact]
+# Compact a chat automatically before a turn when the estimated context
+# passes 70% of context_limit. Off by default; Settings has a checkbox.
+# Manual compaction is always available from the header button.
+auto = false

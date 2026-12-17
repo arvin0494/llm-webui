@@ -25,6 +25,7 @@ binary.
   (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)
 - Image/video attachments (latest turn sent to the model; older ones become
   placeholders), Range-capable attachment serving for video seeking
+- Context compaction: header button folds older messages into a model-written summary (originals stay visible, undoable); optional auto-compact past 70% of the context limit
 - Context meter under the composer: rough token estimate against the
   configured context window (`context_limit`; 0 hides it, orange past 80%)
 - Optional shared-token auth for LAN exposure: set `[server] auth_token`

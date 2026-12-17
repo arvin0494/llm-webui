@@ -79,6 +79,16 @@ $('settingsBtn').innerHTML = I.sliders;
 $('archivedToggle').innerHTML = I.archive + '<span>Archived</span>';
 $('sysPromptBtn').innerHTML = I.prompt;
 $('closeSysModal').innerHTML = I.x;
+$('compactChat').onclick = async () => {
+  if (currentId === null || aborter) return;
+  if (!confirm('Compact older messages into a summary? Originals stay visible; upstream sees the summary plus recent turns.')) return;
+  const btn = $('compactChat'); btn.disabled = true;
+  try {
+    await api('POST', '/api/chats/' + currentId + '/compact');
+    await openChat(currentId);
+  } catch (e) { alert('Compact failed: ' + e.message); }
+  btn.disabled = false;
+};
 
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
@@ -201,6 +211,7 @@ async function loadSettings() {
   syncPresetPicker();
   $('sSearxng').value = s.searxng_url || '';
   $('sMemAuto').checked = !!s.memory_auto_extract;
+  $('sCompactAuto').checked = !!s.compact_auto;
   ctxLimit = s.context_limit || 0;
   globalSysPrompt = s.system_prompt || '';
   updateCtxMeter();
@@ -216,6 +227,7 @@ async function saveSettings() {
     system_prompt: $('sSysPrompt').value,
     searxng_url: $('sSearxng').value.trim(),
     memory_auto_extract: $('sMemAuto').checked,
+    compact_auto: $('sCompactAuto').checked,
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key
@@ -709,7 +721,9 @@ function fmtTokens(n) {
 function estimateContextTokens() {
   const perChat = (currentChat && currentChat.system_prompt ? String(currentChat.system_prompt) : '').trim();
   let chars = (perChat || globalSysPrompt.trim()).length;
-  const msgs = (currentChat && currentChat.messages) || [];
+  const upTo = currentChat && currentChat.compact_up_to;
+  if (currentChat && currentChat.compact_summary) chars += currentChat.compact_summary.length;
+  const msgs = ((currentChat && currentChat.messages) || []).filter(m => !upTo || m.id > upTo);
   let lastUser = -1;
   msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
   let media = 0;
@@ -751,7 +765,23 @@ function updateCtxMeter() {
 
 function renderMessages(msgs) {
   const box = $('msgs'); box.innerHTML = '';
+  const upTo = currentChat && currentChat.compact_up_to;
+  let markerDone = false;
   for (const m of msgs) {
+    if (upTo && !markerDone && m.id > upTo) {
+      markerDone = true;
+      const covered = msgs.filter(x => x.id <= upTo).length;
+      const mk = document.createElement('details');
+      mk.className = 'compactMarker';
+      mk.innerHTML = '<summary>Compacted ' + covered + ' messages — summary sent upstream instead</summary>' +
+        '<div class="t"></div><button class="ghostBtn" type="button">Undo compaction</button>';
+      mk.querySelector('.t').textContent = currentChat.compact_summary || '';
+      mk.querySelector('button').onclick = async () => {
+        try { await api('DELETE', '/api/chats/' + currentId + '/compact'); await openChat(currentId); }
+        catch (e) { alert('Undo failed: ' + e.message); }
+      };
+      box.appendChild(mk);
+    }
     const row = addMsg(m.role, m.content || '');
     row.dataset.mid = m.id;
     // Saved attachments render from their server-served URLs.

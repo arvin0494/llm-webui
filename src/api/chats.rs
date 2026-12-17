@@ -255,3 +255,128 @@ pub async fn delete_chat(
         Err(AppError::NotFound(format!("chat {id} not found")))
     }
 }
+/// Recent messages kept verbatim after a compaction; everything older is
+/// folded into the summary.
+pub const COMPACT_KEEP_RECENT: usize = 6;
+
+/// Summarize the older part of a chat into chats.compact_summary. The
+/// original messages stay stored and visible; only the upstream payload
+/// swaps them for the summary. Returns how many messages the summary now
+/// covers. Failure leaves the chat untouched.
+pub async fn run_compaction(state: &AppState, id: i64) -> Result<usize, AppError> {
+    let detail = state
+        .db
+        .get_chat(id)?
+        .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
+    let already = detail.compact_up_to.unwrap_or(0);
+    let fresh: Vec<_> = detail
+        .messages
+        .iter()
+        .filter(|m| m.id > already && (m.role == "user" || m.role == "assistant"))
+        .collect();
+    if fresh.len() <= COMPACT_KEEP_RECENT {
+        return Err(AppError::BadRequest(
+            "not enough messages to compact".into(),
+        ));
+    }
+    let fold = &fresh[..fresh.len() - COMPACT_KEEP_RECENT];
+    let up_to = fold.last().map(|m| m.id).unwrap_or(already);
+
+    let (base_url, api_key, model) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| AppError::Internal("config mutex poisoned".into()))?;
+        (
+            cfg.base_url.clone(),
+            cfg.api_key.clone(),
+            if detail.chat.model.trim().is_empty() {
+                cfg.model.clone()
+            } else {
+                detail.chat.model.clone()
+            },
+        )
+    };
+    if model.trim().is_empty() {
+        return Err(AppError::BadRequest("set a model in Settings".into()));
+    }
+
+    let mut transcript = String::new();
+    if let Some(prev) = detail.compact_summary.as_deref() {
+        transcript.push_str("Summary of the conversation so far:\n");
+        transcript.push_str(prev);
+        transcript.push_str("\n\nNewer messages to fold in:\n");
+    }
+    for m in fold {
+        transcript.push_str(&format!("{}: {}\n", m.role, m.content));
+        for a in &m.attachments {
+            transcript.push_str(&format!("[{} attachment: {}]\n", a.kind, a.original_name));
+        }
+    }
+    let payload = serde_json::json!({
+        "model": model,
+        "stream": false,
+        "temperature": 0,
+        "messages": [
+            { "role": "system", "content": "Summarize this conversation for continuation. Keep facts, decisions, names, numbers, code details and open threads; drop small talk and repetition. Write compactly in the conversation's language. Output only the summary." },
+            { "role": "user", "content": transcript },
+        ],
+    });
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let mut req = state.http.post(&url).json(&payload);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(&api_key);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("cannot reach LLM server: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "compaction failed: HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("compaction reply unreadable: {e}")))?;
+    let summary = v
+        .pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Internal("compaction returned no summary".into()))?;
+    state.db.set_compaction(id, summary, up_to)?;
+    let covered = detail.messages.iter().filter(|m| m.id <= up_to).count();
+    Ok(covered)
+}
+
+/// POST /api/chats/{id}/compact — fold older messages into a summary.
+pub async fn compact_chat(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let covered = run_compaction(&state, id).await?;
+    let detail = state
+        .db
+        .get_chat(id)?
+        .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
+    Ok(Json(serde_json::json!({
+        "covered": covered,
+        "compact_summary": detail.compact_summary,
+        "compact_up_to": detail.compact_up_to,
+    })))
+}
+
+/// DELETE /api/chats/{id}/compact — undo; full history goes upstream again.
+pub async fn undo_compact(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    if state.db.get_chat(id)?.is_none() {
+        return Err(AppError::NotFound(format!("chat {id} not found")));
+    }
+    state.db.clear_compaction(id)?;
+    Ok(StatusCode::NO_CONTENT)
+}

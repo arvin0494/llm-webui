@@ -32,6 +32,7 @@
     </div>
     <div class="spacer"></div>
     <span id="statusDot" class="dot busy" title="Status not checked yet"></span>
+    <button id="compactChat" class="iconBtn" title="Compact older messages into a summary" aria-label="Compact chat">⤵</button>
     <button id="exportChat" class="iconBtn" title="Export chat as Markdown" aria-label="Export chat"></button>
     <button id="sysPromptBtn" class="iconBtn" title="Chat system prompt" aria-label="Chat system prompt"></button>
   </header>
@@ -138,6 +139,7 @@
         <button id="memAdd" class="ghostBtn">Add</button>
       </div>
       <label class="checkRow"><input type="checkbox" id="sMemAuto"> Auto-extract memories after each turn</label>
+      <label class="checkRow"><input type="checkbox" id="sCompactAuto"> Auto-compact chat past 70% of context</label>
       <div class="field row"><button id="memCompact" class="ghostBtn">Compact memories</button></div>
       <div id="memStatus" class="memStatus"></div>
       <p class="note">Injected into the system prompt of every chat, newest first (up to ~2000 characters). Never sent as chat messages.</p>

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::api::uploads::mime_for_ext;
-use crate::api::{memories, tools};
+use crate::api::{chats, memories, tools};
 use crate::db::Db;
 use crate::error::AppError;
 use crate::server::AppState;
@@ -698,9 +698,48 @@ pub async fn completions(
         )
     };
 
+    // Auto-compaction (Settings toggle): when the estimated context passes
+    // 70% of the limit, fold older turns into the summary before building
+    // the payload. Failure is non-fatal — the turn proceeds uncompacted.
+    {
+        let (auto, limit) = state
+            .config
+            .lock()
+            .map(|c| (c.compact_auto, c.context_limit))
+            .unwrap_or((false, 0));
+        if auto && limit > 0 {
+            let est: usize = detail
+                .messages
+                .iter()
+                .filter(|m| detail.compact_up_to.is_none_or(|u| m.id > u))
+                .map(|m| m.content.chars().count() / 4)
+                .sum::<usize>()
+                + detail
+                    .compact_summary
+                    .as_deref()
+                    .map_or(0, |s| s.chars().count() / 4);
+            if est as u64 * 10 > limit * 7 {
+                if let Err(e) = chats::run_compaction(&state, id).await {
+                    tracing::warn!("auto-compaction skipped: {e}");
+                }
+            }
+        }
+    }
+    // Refetch: compaction state may have just changed.
+    let detail = state
+        .db
+        .get_chat(id)?
+        .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
+
     // --- Upstream history. Only the latest user message's attachments become
-    // media parts; older ones degrade to placeholder lines. ---
-    let all = state.db.list_messages(id)?;
+    // media parts; older ones degrade to placeholder lines. Compacted
+    // messages are skipped here; their summary rides in below. ---
+    let all: Vec<_> = state
+        .db
+        .list_messages(id)?
+        .into_iter()
+        .filter(|m| detail.compact_up_to.is_none_or(|u| m.id > u))
+        .collect();
     let last_user = all.iter().rposition(|m| m.role == "user");
     let mut messages: Vec<Value> = Vec::new();
     for (idx, m) in all.iter().enumerate() {
@@ -789,6 +828,18 @@ pub async fn completions(
     };
     if let Some(content) = system_content {
         messages.insert(0, json!({ "role": "system", "content": content }));
+    }
+    // The compaction summary sits right after the system prompt, framed so
+    // the model treats it as its own memory of the earlier conversation.
+    if let Some(summary) = detail.compact_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        let at = usize::from(messages.first().is_some_and(|m| m["role"] == "system"));
+        messages.insert(
+            at,
+            json!({
+                "role": "user",
+                "content": format!("[Summary of the earlier part of this conversation]\n{summary}"),
+            }),
+        );
     }
 
     let tools_enabled = body.web_search;

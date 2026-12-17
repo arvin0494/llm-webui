@@ -89,6 +89,10 @@ pub fn build_router(state: AppState) -> Router {
             patch(chats::activate_message),
         )
         .route("/api/chats/{id}/fork", post(chats::fork_chat))
+        .route(
+            "/api/chats/{id}/compact",
+            post(chats::compact_chat).delete(chats::undo_compact),
+        )
         .route("/api/export", get(backup::export_history))
         .route("/api/import", post(backup::import_history))
         .route("/api/uploads", post(uploads::upload))

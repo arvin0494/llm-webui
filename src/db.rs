@@ -86,6 +86,21 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         conn.execute_batch("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")?;
     }
+    // Context compaction: summary of messages up to compact_up_to; the
+    // originals stay stored and visible, upstream sees summary + recent.
+    for (col, ddl) in [
+        ("compact_summary", "ALTER TABLE chats ADD COLUMN compact_summary TEXT"),
+        ("compact_up_to", "ALTER TABLE chats ADD COLUMN compact_up_to INTEGER"),
+    ] {
+        let has: i64 = conn
+            .prepare(&format!(
+                "SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = '{col}'"
+            ))?
+            .query_row([], |r| r.get(0))?;
+        if has == 0 {
+            conn.execute_batch(ddl)?;
+        }
+    }
     Ok(())
 }
 
@@ -199,6 +214,11 @@ pub struct ChatDetail {
     #[serde(flatten)]
     pub chat: ChatRow,
     pub messages: Vec<MessageRow>,
+    /// Compaction summary covering messages with id <= compact_up_to.
+    /// Originals remain in messages; only the upstream payload swaps them
+    /// for this summary. None = not compacted.
+    pub compact_summary: Option<String>,
+    pub compact_up_to: Option<i64>,
 }
 
 /// Map a chats row to ChatRow — every chat SELECT lists the same columns.
@@ -374,7 +394,17 @@ impl Db {
                 }
             }
         }
-        Ok(Some(ChatDetail { chat, messages }))
+        let (compact_summary, compact_up_to): (Option<String>, Option<i64>) = conn.query_row(
+            "SELECT compact_summary, compact_up_to FROM chats WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Some(ChatDetail {
+            chat,
+            messages,
+            compact_summary,
+            compact_up_to,
+        }))
     }
 
     /// One message by id with its attachments, or None.
@@ -437,6 +467,13 @@ impl Db {
             "DELETE FROM messages WHERE chat_id = ?1 AND id > ?2",
             params![chat_id, message_id],
         )?;
+        // Editing inside (or before) the compacted range invalidates the
+        // summary — it describes text that no longer matches.
+        conn.execute(
+            "UPDATE chats SET compact_summary = NULL, compact_up_to = NULL
+             WHERE id = ?1 AND compact_up_to IS NOT NULL AND compact_up_to >= ?2",
+            params![chat_id, message_id],
+        )?;
         messages_with_attachments(&conn, chat_id)
     }
 
@@ -461,6 +498,31 @@ impl Db {
     pub fn touch_chat(&self, id: i64) -> rusqlite::Result<()> {
         let conn = self.lock();
         conn.execute("UPDATE chats SET updated_at = ?1 WHERE id = ?2", params![now_millis(), id])?;
+        Ok(())
+    }
+
+    /// Store a compaction summary covering messages up to `up_to_id`.
+    pub fn set_compaction(
+        &self,
+        chat_id: i64,
+        summary: &str,
+        up_to_id: i64,
+    ) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE chats SET compact_summary = ?1, compact_up_to = ?2 WHERE id = ?3",
+            params![summary, up_to_id, chat_id],
+        )?;
+        Ok(())
+    }
+
+    /// Undo compaction: upstream sees the full history again.
+    pub fn clear_compaction(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE chats SET compact_summary = NULL, compact_up_to = NULL WHERE id = ?1",
+            params![chat_id],
+        )?;
         Ok(())
     }
 
