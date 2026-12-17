@@ -9,6 +9,20 @@ directly — no CORS, and your API key never leaves the machine. Fully offline
 frontend: no CDN, no web fonts, no npm at runtime; the UI is embedded in the
 binary.
 
+## Features
+
+- Streaming chat with stop/regenerate, collapsible reasoning, per-chat model
+  and system prompt (global prompt in Settings, per-chat override in header)
+- Real markdown (vendored marked + DOMPurify, no CDN): tables, code blocks
+  with Copy, and an artifacts-style right-hand preview panel for HTML/MD/text
+  (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)
+- Image/video attachments (latest turn sent to the model; older ones become
+  placeholders), Range-capable attachment serving for video seeking
+- Optional web search via SearXNG (below), memory (below)
+- Appearance settings per browser: chat width, font (sans/serif/mono/
+  Claude-like serif/Fira Code), size, weight, UI scale — instant, no Save
+- Settings sections collapse (only Connection starts open)
+
 ## Build
 
 ```sh
@@ -150,6 +164,13 @@ support OpenAI-style `tools`/`tool_calls` (Qwen on Basalt/llama.cpp does).
 No MCP server is involved; on another computer this is just two URLs
 (`base_url` for the model, `searxng_url` for search).
 
+Search results also bring images: a thumbnail strip under the tool activity
+line (click opens the source page), and image URLs in the tool result so the
+model can embed them as markdown. Images are served through a backend proxy
+(`/api/image`, same SSRF guard) so hotlink-protected hosts still display.
+`fetch_url` on an image URL feeds the image to the model as a vision part
+instead of returning binary text.
+
 ## Memory
 
 Durable facts about you (preferences, identity, projects, constraints) live
@@ -163,6 +184,12 @@ new durable facts from that turn and stores up to three of them (deduplicated,
 capped at 500 characters each). Extraction never blocks or delays the reply,
 and silently does nothing when the model returns nothing usable. Memories are
 never sent as chat messages — only as part of the system prompt.
+
+Exact duplicates are refused at extraction time, but near-duplicates and
+contradictions can still accumulate. **Compact memories** (Settings →
+Memory) sends the whole list to the model to merge duplicates and resolve
+contradictions (newest wins), then replaces the list in one transaction;
+manual entries stay manual, and any failure leaves the list untouched.
 
 ## Attachments
 

@@ -1,9 +1,15 @@
 # Next features plan
 
-Status: Phases 1-2 done 2026-12-16 (system prompt `f176a71a`, markdown
-`8c1bfd7f`); Phase 5 (web search) was pulled forward ahead of 3-4 at the
-user's request. Inline HTML preview done earlier (`9165ed10`, panel
-`a47c78d6`). Build one phase at a time, in order;
+Status: Phases 1, 2, and 5 done 2026-12-16 (system prompt `f176a71a`,
+markdown `8c1bfd7f`, web search `4fdf93a1` + Pi fix `a67e4acc`, search
+images/proxy `cf607cea`/`e3909bdc`/`b5c58c56`, fetch_url vision `4ff5d653`);
+Phase 5 was pulled forward ahead of 3-4 at the user's request. Inline HTML
+preview done earlier (`9165ed10`, panel `a47c78d6`, auto-open `38bb5915`).
+Also done outside this plan 2026-12-17: appearance settings (`24c46924`,
+fonts `a0ac58a8`), memory + auto-extract (`617ee1b0`, `867405e2`),
+collapsible Settings + memory compaction (`4d0de33f`), scroll auto-follow
+release (`46d64a77`). Remaining: Phases 3, 4, 6, 7. Build one phase at a
+time, in order;
 each phase is one commit and must leave `cargo test` green. English comments
 only. No CDN, no frontend build step, no new crate unless a phase says so.
 
