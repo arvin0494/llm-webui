@@ -2281,9 +2281,11 @@ async fn auto_extract_garbage_reply_changes_nothing() {
 async fn memory_compaction_merges_and_keeps_manual() {
     let dir = temp_dir("mem-compact");
     let mut cfg = temp_config(&dir);
+    // The merged bicycle fact is rephrased (matches no stored entry
+    // verbatim, so it comes back 'auto'); the tea fact is kept verbatim.
     let (mock_url, _cap) = spawn_mock_upstream(MockMode::Extraction {
         chunks: vec![],
-        reply: "[\"Owns a blue bicycle\", \"Prefers tea\"]".to_string(),
+        reply: "[\"Owns a bicycle\", \"Prefers tea\"]".to_string(),
     })
     .await;
     cfg.base_url = mock_url;
@@ -2306,6 +2308,10 @@ async fn memory_compaction_merges_and_keeps_manual() {
     let manual: Vec<&Value> = mems.iter().filter(|m| m["source"] == "manual").collect();
     assert_eq!(manual.len(), 1);
     assert_eq!(manual[0]["text"], "Prefers tea");
+    // The rephrased merge matches no stored fact verbatim, so it is 'auto'.
+    let auto: Vec<&Value> = mems.iter().filter(|m| m["source"] == "auto").collect();
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0]["text"], "Owns a bicycle");
 
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
