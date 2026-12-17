@@ -840,7 +840,10 @@ function pushAssistant(content, reasoning, meta) {
 async function streamCompletion(userText, regenerate, attachmentIds) {
   const row = addMsg('assistant', '');
   const body = row.querySelector('.msgBody');
-  const think = document.createElement('details'); think.className = 'think'; think.open = true;
+  const think = document.createElement('details'); think.className = 'think';
+  // Folded from the start when collapse is on — the summary still shows
+  // "Thinking…" and the reader can expand it mid-stream.
+  think.open = !appearance.collapseThinkingV2;
   think.innerHTML = '<summary>' + I.chevR + '<span class="sumT">Thinking…</span></summary><div class="t"></div>';
   const toolBox = document.createElement('div'); toolBox.className = 'toolBox'; toolBox.hidden = true;
   const answer = document.createElement('div');
