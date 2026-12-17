@@ -58,7 +58,10 @@ const I = {
   pin: S('<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.7l-1.8-.9a2 2 0 0 1-1.1-1.8V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/>', 1.6),
   archive: S('<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>', 1.6),
   chevD: S('<path d="m6 9 6 6 6-6"/>', 2),
-  prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7)
+  prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7),
+  mic: S('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', 1.7),
+  speaker: S('<path d="M4 10v4h3l5 4V6l-5 4H4Z"/><path d="M15.5 9.5a4 4 0 0 1 0 5M18 7a7.5 7.5 0 0 1 0 10"/>', 1.7),
+  compact: S('<path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M4 17h16M7 21h10"/>', 1.7)
 };
 
 // static icons
@@ -78,6 +81,8 @@ $('closeModal').innerHTML = I.x;
 $('settingsBtn').innerHTML = I.sliders;
 $('archivedToggle').innerHTML = I.archive + '<span>Archived</span>';
 $('sysPromptBtn').innerHTML = I.prompt;
+$('micBtn').innerHTML = I.mic;
+$('compactChat').innerHTML = I.compact;
 $('closeSysModal').innerHTML = I.x;
 $('compactChat').onclick = async () => {
   if (currentId === null || aborter) return;
@@ -673,7 +678,7 @@ function addMsg(role, text, opts) {
   const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
   acts.appendChild(cp);
   if (role === 'assistant') {
-    const sp = document.createElement('button'); sp.className = 'iconBtn speakMsg'; sp.title = 'Read aloud'; sp.textContent = '🔊';
+    const sp = document.createElement('button'); sp.className = 'iconBtn speakMsg'; sp.title = 'Read aloud'; sp.innerHTML = I.speaker;
     sp.onclick = () => speakText(row._raw || '');
     acts.appendChild(sp);
   }
