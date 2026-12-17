@@ -20,7 +20,8 @@ binary.
   placeholders), Range-capable attachment serving for video seeking
 - Optional web search via SearXNG (below), memory (below)
 - Appearance settings per browser: chat width, font (sans/serif/mono/
-  Claude-like serif/Fira Code), size, weight, UI scale — instant, no Save
+  Claude-like serif/Fira Code), size, weight, UI scale, and the default
+  thinking-collapse state (off) — instant, no Save
 - Settings sections collapse (only Connection starts open)
 
 ## Build

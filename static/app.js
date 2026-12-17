@@ -95,8 +95,9 @@ $('webSearchToggle').onclick = () => {
 };
 
 // --- appearance ---------------------------------------------------------------
-// Per-browser only (localStorage): width/font/size/weight/scale are about
-// this screen, not the server. Applied instantly on change, no Save needed.
+// Per-browser only (localStorage): width/font/size/weight/scale and the
+// thinking-collapse default are about this screen, not the server. Applied
+// instantly on change, no Save needed.
 const FONTS = {
   sans: 'system-ui,"Segoe UI",sans-serif',
   serif: 'Georgia,"Times New Roman",serif',
@@ -107,7 +108,7 @@ const FONTS = {
   fira: '"Fira Code",ui-monospace,"Cascadia Code",Consolas,monospace',
 };
 const appearance = Object.assign(
-  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100 },
+  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: false },
   JSON.parse(localStorage.getItem('llmwebui-appearance') || '{}')
 );
 function applyAppearance() {
@@ -126,12 +127,14 @@ function applyAppearance() {
   $('aWeightVal').textContent = appearance.weight;
   $('aScale').value = appearance.scale;
   $('aScaleVal').textContent = appearance.scale + '%';
+  $('aThinkCollapse').checked = !!appearance.collapseThinking;
 }
 $('aWidth').onchange = e => { appearance.width = e.target.value; applyAppearance(); };
 $('aFont').onchange = e => { appearance.font = e.target.value; applyAppearance(); };
 $('aSize').oninput = e => { appearance.size = parseFloat(e.target.value); applyAppearance(); };
 $('aWeight').oninput = e => { appearance.weight = parseInt(e.target.value, 10); applyAppearance(); };
 $('aScale').oninput = e => { appearance.scale = parseInt(e.target.value, 10); applyAppearance(); };
+$('aThinkCollapse').onchange = e => { appearance.collapseThinking = e.target.checked; applyAppearance(); };
 applyAppearance();
 
 // --- settings modal + server status -----------------------------------------
@@ -603,6 +606,8 @@ function renderMessages(msgs) {
     }
     if (m.reasoning && m.role === 'assistant') {
       const th = document.createElement('details'); th.className = 'think';
+      // Resting state follows the appearance setting: open unless collapse is on.
+      th.open = !appearance.collapseThinking;
       th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
       th.querySelector('.t').textContent = m.reasoning;
       row.querySelector('.msgBody').prepend(th);
@@ -661,11 +666,12 @@ function keepScroll(fn) {
   lastTop = s.scrollTop; lastHeight = s.scrollHeight;
 }
 
-// Thinking block lifecycle: open while streaming; collapsed ("Reasoning") or
-// removed once the answer is final — matching how a saved message re-renders.
+// Thinking block lifecycle: open while streaming; once the answer is final it
+// follows the collapse setting (open, or collapsed as "Reasoning"), and is
+// removed when there was no reasoning — matching how a saved message re-renders.
 function finishThinking(think, reasoning) {
   if (!reasoning) think.remove();
-  else { think.open = false; think.querySelector('.sumT').textContent = 'Reasoning'; }
+  else { think.open = !appearance.collapseThinking; think.querySelector('.sumT').textContent = 'Reasoning'; }
 }
 
 // --- export / delete-all ------------------------------------------------------
