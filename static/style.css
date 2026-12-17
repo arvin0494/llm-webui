@@ -34,8 +34,13 @@ body.side-closed aside { margin-left:-264px; }
 #chatSearch:focus { border-color:var(--accent); }
 #chatList { flex:1; overflow-y:auto; padding:2px 8px; display:flex; flex-direction:column; gap:2px; }
 .groupLabel { font-size:11.5px; color:var(--faint); padding:10px 10px 4px; }
+.sideTools { margin:0 12px 6px; }
+.sideTools button { display:flex; align-items:center; gap:6px; width:100%; background:transparent; border:1px dashed var(--line); border-radius:8px; color:var(--faint); font-size:12px; padding:5px 10px; cursor:pointer; }
+.sideTools button:hover { color:var(--text); border-color:var(--accent); }
+.sideTools button.on { color:var(--accent); border-style:solid; }
+.sideTools svg { width:13px; height:13px; }
 .chatItem { position:relative; border-radius:9px; }
-.chatItem .open { width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:9px; color:var(--text); padding:8px 54px 8px 10px; cursor:pointer; font-size:13px; }
+.chatItem .open { width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:9px; color:var(--text); padding:8px 100px 8px 10px; cursor:pointer; font-size:13px; }
 .chatItem .open:hover { background:var(--panel); }
 .chatItem.active .open { background:var(--panel2); }
 .chatItem .open .t { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -44,6 +49,7 @@ body.side-closed aside { margin-left:-264px; }
 .itemActions button { background:transparent; border:0; color:var(--faint); cursor:pointer; padding:4px; border-radius:6px; }
 .itemActions button:hover { color:var(--text); background:var(--panel); }
 .itemActions button.del:hover { color:var(--danger); }
+.itemActions button.on { color:var(--accent); }
 .itemActions svg { width:14px; height:14px; }
 .emptySide { font-size:12.5px; color:var(--faint); padding:14px 10px; line-height:1.5; }
 .sideFoot { border-top:1px solid var(--line); padding:9px 12px; display:flex; align-items:center; gap:8px; }

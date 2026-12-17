@@ -16,6 +16,10 @@ binary.
 - Edit an earlier question (truncate + rerun), regenerate keeps previous
   replies as switchable versions (`< 2/3 >`), and Fork branches any message
   into a new chat — attachment files are copied, never shared between chats
+- Pin or archive chats (archived ones hide behind an “Archived” sidebar
+  toggle); back up or move everything with one JSON export/import in
+  Settings → Data, attachments included as base64 — import always creates
+  new chats, never overwrites
 - Real markdown (vendored marked + DOMPurify, no CDN): tables, code blocks
   with Copy, and an artifacts-style right-hand preview panel for HTML/MD/text
   (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)

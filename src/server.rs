@@ -9,7 +9,7 @@ use axum::{
     Router,
 };
 
-use crate::api::{chats, completions, memories, settings, status, tools, uploads};
+use crate::api::{backup, chats, completions, memories, settings, status, tools, uploads};
 use crate::config::AppConfig;
 use crate::db::Db;
 
@@ -85,6 +85,8 @@ pub fn build_router(state: AppState) -> Router {
             patch(chats::activate_message),
         )
         .route("/api/chats/{id}/fork", post(chats::fork_chat))
+        .route("/api/export", get(backup::export_history))
+        .route("/api/import", post(backup::import_history))
         .route("/api/uploads", post(uploads::upload))
         .route("/attachments/{id}", get(uploads::get_attachment))
         .route(

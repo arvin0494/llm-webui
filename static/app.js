@@ -49,6 +49,8 @@ const I = {
   chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
   chevL: S('<path d="m15 6-6 6 6 6"/>', 2),
   fork: S('<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>', 1.7),
+  pin: S('<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.7l-1.8-.9a2 2 0 0 1-1.1-1.8V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/>', 1.6),
+  archive: S('<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>', 1.6),
   chevD: S('<path d="m6 9 6 6 6-6"/>', 2),
   prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7)
 };
@@ -68,6 +70,7 @@ $('stop').innerHTML = I.stop;
 $('clearImg').innerHTML = I.x;
 $('closeModal').innerHTML = I.x;
 $('settingsBtn').innerHTML = I.sliders;
+$('archivedToggle').innerHTML = I.archive + '<span>Archived</span>';
 $('sysPromptBtn').innerHTML = I.prompt;
 $('closeSysModal').innerHTML = I.x;
 
@@ -75,6 +78,7 @@ function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 
 // --- state -----------------------------------------------------------------
 let chats = [];          // sidebar rows from the server
+let showArchived = false; // sidebar shows the archive instead of active chats
 let currentId = null;    // open chat id (null = welcome screen)
 let currentChat = null;  // open chat detail incl. working messages array
 let currentSysPrompt = ''; // per-chat system prompt of the open chat ('' = global)
@@ -431,10 +435,19 @@ $('chatSearch').addEventListener('input', () => {
   searchTimer = setTimeout(refreshList, 200); // debounce: search is server-side
 });
 
+$('archivedToggle').onclick = () => {
+  showArchived = !showArchived;
+  const b = $('archivedToggle');
+  b.classList.toggle('on', showArchived);
+  b.setAttribute('aria-pressed', String(showArchived));
+  b.title = showArchived ? 'Back to active chats' : 'Show archived chats';
+  refreshList();
+};
+
 async function refreshList() {
   try {
     const q = $('chatSearch').value.trim();
-    chats = await api('GET', '/api/chats?q=' + encodeURIComponent(q));
+    chats = await api('GET', '/api/chats?q=' + encodeURIComponent(q) + (showArchived ? '&archived=1' : ''));
     // Keep the open chat's title in sync (auto-title happens server-side).
     if (currentChat) {
       const me = chats.find(c => c.id === currentId);
@@ -452,7 +465,11 @@ function renderList() {
   list.innerHTML = '';
   const q = $('chatSearch').value.trim().toLowerCase();
   if (!chats.length) {
-    list.innerHTML = '<div class="emptySide">' + (q ? 'No chats match "' + esc(q) + '".' : 'No chats yet. Start one below.') + '</div>';
+    let msg;
+    if (showArchived) msg = 'Nothing archived.';
+    else if (q) msg = 'No chats match "' + esc(q) + '".';
+    else msg = 'No chats yet. Start one below.';
+    list.innerHTML = '<div class="emptySide">' + msg + '</div>';
     return;
   }
   let lastLabel = null;
@@ -469,6 +486,22 @@ function renderList() {
     open.appendChild(t);
     open.onclick = () => openChat(c.id);
     const acts = document.createElement('span'); acts.className = 'itemActions';
+    const pin = document.createElement('button'); pin.innerHTML = I.pin;
+    pin.title = c.pinned ? 'Unpin chat' : 'Pin chat';
+    if (c.pinned) pin.classList.add('on');
+    pin.onclick = async () => {
+      try { await api('PATCH', '/api/chats/' + c.id, { pinned: !c.pinned }); }
+      catch (e) { alert('Pin failed: ' + e.message); }
+      refreshList();
+    };
+    const arc = document.createElement('button'); arc.innerHTML = I.archive;
+    arc.title = c.archived ? 'Unarchive chat' : 'Archive chat';
+    if (c.archived) arc.classList.add('on');
+    arc.onclick = async () => {
+      try { await api('PATCH', '/api/chats/' + c.id, { archived: !c.archived }); }
+      catch (e) { alert('Archive failed: ' + e.message); }
+      refreshList();
+    };
     const ren = document.createElement('button'); ren.innerHTML = I.pencil; ren.title = 'Rename chat';
     ren.onclick = async () => {
       const v = prompt('Rename chat:', c.title);
@@ -489,7 +522,7 @@ function renderList() {
       }
       refreshList();
     };
-    acts.append(ren, del);
+    acts.append(pin, arc, ren, del);
     row.append(open, acts); list.appendChild(row);
   }
 }
@@ -846,7 +879,7 @@ function renderVariant(row, v) {
   row.querySelector('.meta').textContent = v.meta || '';
 }
 
-// --- export / delete-all ------------------------------------------------------
+// --- export / import / delete-all -------------------------------------------
 $('exportChat').onclick = () => {
   if (!currentChat || !currentChat.messages.length) return;
   const title = (currentChat.title || 'llm-webui-chat').replace(/[^\w-]+/g, '-').slice(0, 50);
@@ -857,6 +890,26 @@ $('exportChat').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
   a.download = title + '.md'; a.click(); URL.revokeObjectURL(a.href);
+};
+
+// Full-history export / import (Settings → Data): the server hands back one
+// JSON document; import recreates the chats as fresh ones.
+$('exportAll').onclick = () => { window.location.href = '/api/export'; };
+$('importChats').onclick = () => $('importFile').click();
+$('importFile').onchange = async () => {
+  const f = $('importFile').files[0];
+  $('importFile').value = '';
+  if (!f) return;
+  const st = $('dataStatus');
+  st.textContent = 'Importing…';
+  try {
+    const dump = JSON.parse(await f.text());
+    const res = await api('POST', '/api/import', dump);
+    st.textContent = 'Imported ' + res.chats + ' chats, ' + res.messages + ' messages.';
+    await refreshList();
+  } catch (e) {
+    st.textContent = 'Import failed: ' + e.message;
+  }
 };
 
 $('deleteAll').onclick = async () => {

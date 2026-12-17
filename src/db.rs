@@ -72,12 +72,26 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")?;
     }
+    // Pin/archive: pinned floats a chat to the top of the list, archived
+    // hides it unless the list asks for the archive view.
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'pinned'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
+    }
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'archived'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")?;
+    }
     Ok(())
 }
 
 /// Current Unix time in milliseconds. The clock can never be behind the epoch
 /// in practice, so a fallback of 0 keeps this free of panics.
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -111,6 +125,10 @@ pub struct ChatRow {
     pub model: String,
     /// Per-chat system prompt; None means "use the global one".
     pub system_prompt: Option<String>,
+    /// Pinned chats sort to the top of the list.
+    pub pinned: bool,
+    /// Archived chats are hidden unless the list asks for the archive.
+    pub archived: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -150,6 +168,23 @@ pub struct MessageVersion {
     pub meta: Option<String>,
 }
 
+/// One message row for the history export — carries the variant-set
+/// grouping columns (variant_of / is_active) that the public API never
+/// exposes, plus the attachments of every row, inactive variants
+/// included.
+pub struct DumpMessage {
+    pub id: i64,
+    pub role: String,
+    pub content: String,
+    pub reasoning: Option<String>,
+    pub meta: Option<String>,
+    pub created_at: i64,
+    /// Points at the variant-set root row's id; None for a normal row.
+    pub variant_of: Option<i64>,
+    pub is_active: bool,
+    pub attachments: Vec<AttachmentRow>,
+}
+
 #[derive(Serialize)]
 pub struct MemoryRow {
     pub id: i64,
@@ -164,6 +199,20 @@ pub struct ChatDetail {
     #[serde(flatten)]
     pub chat: ChatRow,
     pub messages: Vec<MessageRow>,
+}
+
+/// Map a chats row to ChatRow — every chat SELECT lists the same columns.
+fn chat_from_row(r: &rusqlite::Row) -> rusqlite::Result<ChatRow> {
+    Ok(ChatRow {
+        id: r.get("id")?,
+        title: r.get("title")?,
+        model: r.get("model")?,
+        system_prompt: r.get("system_prompt")?,
+        pinned: r.get("pinned")?,
+        archived: r.get("archived")?,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
+    })
 }
 
 impl Db {
@@ -187,26 +236,32 @@ impl Db {
     }
 
     /// Sidebar list: matches chat title OR any message content (case-insensitive
-    /// LIKE). Empty q matches everything. Newest activity first.
-    pub fn list_chats(&self, q: &str) -> rusqlite::Result<Vec<ChatRow>> {
+    /// LIKE). Empty q matches everything. `archived` selects the set to list —
+    /// active chats by default, the archive only with the flag. Pinned chats
+    /// first, then newest activity first.
+    pub fn list_chats(&self, q: &str, archived: bool) -> rusqlite::Result<Vec<ChatRow>> {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, system_prompt, created_at, updated_at FROM chats
-             WHERE title LIKE :q ESCAPE '\\'
-                OR id IN (SELECT chat_id FROM messages WHERE content LIKE :q ESCAPE '\\')
-             ORDER BY updated_at DESC, id DESC",
+            "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats
+             WHERE archived = ?1
+               AND (title LIKE ?2 ESCAPE '\\'
+                 OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?2 ESCAPE '\\'))
+             ORDER BY pinned DESC, updated_at DESC, id DESC",
         )?;
-        let rows = stmt.query_map(&[(":q", &pattern)], |r| {
-            Ok(ChatRow {
-                id: r.get("id")?,
-                title: r.get("title")?,
-                model: r.get("model")?,
-                system_prompt: r.get("system_prompt")?,
-                created_at: r.get("created_at")?,
-                updated_at: r.get("updated_at")?,
-            })
-        })?;
+        let rows = stmt.query_map(params![i64::from(archived), pattern], chat_from_row)?;
+        rows.collect()
+    }
+
+    /// Every chat including archived ones, in list order — the export dump
+    /// walks this.
+    pub fn all_chats(&self) -> rusqlite::Result<Vec<ChatRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats
+             ORDER BY pinned DESC, updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], chat_from_row)?;
         rows.collect()
     }
 
@@ -224,6 +279,8 @@ impl Db {
             title: "Untitled".to_string(),
             model: model.to_string(),
             system_prompt: system_prompt.map(str::to_string),
+            pinned: false,
+            archived: false,
             created_at: now,
             updated_at: now,
         })
@@ -239,23 +296,53 @@ impl Db {
         Ok(())
     }
 
+    /// Set the pin/archive flags; None leaves that flag untouched.
+    pub fn set_chat_flags(
+        &self,
+        id: i64,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    ) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        if let Some(p) = pinned {
+            conn.execute(
+                "UPDATE chats SET pinned = ?1 WHERE id = ?2",
+                params![i64::from(p), id],
+            )?;
+        }
+        if let Some(a) = archived {
+            conn.execute(
+                "UPDATE chats SET archived = ?1 WHERE id = ?2",
+                params![i64::from(a), id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Restore a chat's original timestamps — history import puts an
+    /// imported chat back to the times it had at export.
+    pub fn set_chat_times(
+        &self,
+        id: i64,
+        created_at: i64,
+        updated_at: i64,
+    ) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE chats SET created_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![created_at, updated_at, id],
+        )?;
+        Ok(())
+    }
+
     /// Full chat with all messages (each carrying its attachments), or None.
     pub fn get_chat(&self, id: i64) -> rusqlite::Result<Option<ChatDetail>> {
         let conn = self.lock();
         let chat = conn
             .query_row(
-                "SELECT id, title, model, system_prompt, created_at, updated_at FROM chats WHERE id = ?1",
+                "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats WHERE id = ?1",
                 params![id],
-                |r| {
-                    Ok(ChatRow {
-                        id: r.get("id")?,
-                        title: r.get("title")?,
-                        model: r.get("model")?,
-                        system_prompt: r.get("system_prompt")?,
-                        created_at: r.get("created_at")?,
-                        updated_at: r.get("updated_at")?,
-                    })
-                },
+                chat_from_row,
             )
             .optional()?;
         let Some(chat) = chat else { return Ok(None) };
@@ -477,11 +564,25 @@ impl Db {
         reasoning: Option<&str>,
         meta: Option<&str>,
     ) -> rusqlite::Result<i64> {
+        self.add_message_at(chat_id, role, content, reasoning, meta, now_millis())
+    }
+
+    /// Like add_message but with an explicit created_at — history import
+    /// restores the original timestamps.
+    pub fn add_message_at(
+        &self,
+        chat_id: i64,
+        role: &str,
+        content: &str,
+        reasoning: Option<&str>,
+        meta: Option<&str>,
+        created_at: i64,
+    ) -> rusqlite::Result<i64> {
         let conn = self.lock();
         conn.execute(
             "INSERT INTO messages (chat_id, role, content, reasoning, meta, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![chat_id, role, content, reasoning, meta, now_millis()],
+            params![chat_id, role, content, reasoning, meta, created_at],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -497,21 +598,48 @@ impl Db {
         meta: Option<&str>,
         variant_of: i64,
     ) -> rusqlite::Result<i64> {
+        self.add_message_variant_at(
+            chat_id,
+            role,
+            content,
+            reasoning,
+            meta,
+            variant_of,
+            now_millis(),
+        )
+    }
+
+    /// Like add_message_variant but with an explicit created_at (import).
+    // Eight args: the variant insert plus the restored timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_message_variant_at(
+        &self,
+        chat_id: i64,
+        role: &str,
+        content: &str,
+        reasoning: Option<&str>,
+        meta: Option<&str>,
+        variant_of: i64,
+        created_at: i64,
+    ) -> rusqlite::Result<i64> {
         let conn = self.lock();
         conn.execute(
             "INSERT INTO messages (chat_id, role, content, reasoning, meta, created_at, variant_of)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                chat_id,
-                role,
-                content,
-                reasoning,
-                meta,
-                now_millis(),
-                variant_of
-            ],
+            params![chat_id, role, content, reasoning, meta, created_at, variant_of],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Mark one message row inactive — history import restores variant
+    /// states row by row after inserting.
+    pub fn set_message_inactive(&self, id: i64) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE messages SET is_active = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
     }
 
     /// Messages of one chat in insertion order, each with its attachments.
@@ -519,6 +647,48 @@ impl Db {
     pub fn list_messages(&self, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
         let conn = self.lock();
         messages_with_attachments(&conn, chat_id)
+    }
+
+    /// Every message of a chat for the export dump: inactive regenerate
+    /// variants included, in insertion order, each with its attachments.
+    pub fn dump_messages(&self, chat_id: i64) -> rusqlite::Result<Vec<DumpMessage>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, role, content, reasoning, meta, created_at, variant_of, is_active
+             FROM messages WHERE chat_id = ?1 ORDER BY id ASC",
+        )?;
+        let mut messages: Vec<DumpMessage> = stmt
+            .query_map(params![chat_id], |r| {
+                Ok(DumpMessage {
+                    id: r.get(0)?,
+                    role: r.get(1)?,
+                    content: r.get(2)?,
+                    reasoning: r.get(3)?,
+                    meta: r.get(4)?,
+                    created_at: r.get(5)?,
+                    variant_of: r.get(6)?,
+                    is_active: r.get(7)?,
+                    attachments: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut astmt = conn.prepare(
+            "SELECT a.id, a.kind, a.file_path, a.original_name, a.message_id
+             FROM attachments a JOIN messages m ON m.id = a.message_id
+             WHERE m.chat_id = ?1 ORDER BY a.id ASC",
+        )?;
+        let atts = astmt
+            .query_map(params![chat_id], |r| {
+                Ok((r.get::<_, i64>("message_id")?, attachment_from_row(r)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (msg_id, att) in atts {
+            if let Some(m) = messages.iter_mut().find(|m| m.id == msg_id) {
+                m.attachments.push(att);
+            }
+        }
+        Ok(messages)
     }
 
     /// Record an uploaded file. message_id is NULL until the message that uses
@@ -865,7 +1035,7 @@ mod tests {
         let db = temp_db("create_list");
         let chat = db.create_chat("m", None).expect("create");
         assert_eq!(chat.title, "Untitled");
-        let list = db.list_chats("").expect("list");
+        let list = db.list_chats("", false).expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, chat.id);
     }
@@ -875,10 +1045,10 @@ mod tests {
         let db = temp_db("search");
         let chat = db.create_chat("m", None).expect("create");
         db.add_message(chat.id, "user", "kumusta world", None, None).expect("msg");
-        assert_eq!(db.list_chats("kumusta").expect("q").len(), 1);
+        assert_eq!(db.list_chats("kumusta", false).expect("q").len(), 1);
         // SQLite LIKE is case-insensitive for ASCII, so a different case still matches.
-        assert_eq!(db.list_chats("KUMUSTA").expect("q").len(), 1);
-        assert!(db.list_chats("zzz-none").expect("q").is_empty());
+        assert_eq!(db.list_chats("KUMUSTA", false).expect("q").len(), 1);
+        assert!(db.list_chats("zzz-none", false).expect("q").is_empty());
     }
 
     #[test]
@@ -889,7 +1059,7 @@ mod tests {
         assert_eq!(db.get_chat_title(chat.id).expect("title").as_deref(), Some("bago"));
         assert!(db.delete_chat(chat.id).expect("delete"));
         assert!(db.get_chat(chat.id).expect("get").is_none());
-        assert!(db.list_chats("").expect("list").is_empty());
+        assert!(db.list_chats("", false).expect("list").is_empty());
         // Deleting an already-gone chat reports false instead of failing.
         assert!(!db.delete_chat(chat.id).expect("delete again"));
     }
@@ -1115,6 +1285,44 @@ mod tests {
         // is_active defaults to 1 on migrated rows: the reply still shows.
         assert_eq!(db.list_messages(chat.id).expect("list").len(), 2);
         assert_eq!(db.deactivate_last_reply(chat.id).expect("deact"), Some(a1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_adds_pin_archive_columns_to_old_dbs() {
+        let n = {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "llmwebui-test-pinarchive-mig-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // An old database written before pinned / archived existed (and even
+        // before system_prompt — migrate() has to layer both upgrades).
+        {
+            let conn = Connection::open(dir.join("app.db")).expect("open old db");
+            conn.execute_batch(
+                "CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT 'Untitled', model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, meta TEXT, created_at INTEGER NOT NULL);",
+            ).expect("old schema");
+        }
+        let db = Db::open(&dir.join("app.db")).expect("open via Db");
+        let chat = db.create_chat("m", None).expect("create");
+        assert!(
+            !chat.pinned && !chat.archived,
+            "migrated rows default to off"
+        );
+        db.set_chat_flags(chat.id, Some(true), None).expect("pin");
+        let list = db.list_chats("", false).expect("list");
+        assert!(list[0].pinned);
+        // Archived chats leave the default list and show up with the flag.
+        db.set_chat_flags(chat.id, None, Some(true))
+            .expect("archive");
+        assert!(db.list_chats("", false).expect("list").is_empty());
+        assert_eq!(db.list_chats("", true).expect("archived").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -15,6 +15,9 @@ use crate::server::AppState;
 pub struct ListQuery {
     /// Optional search term; empty or absent lists every chat.
     pub q: Option<String>,
+    /// List the archive instead of the active chats (?archived=1 or =true).
+    /// A raw string so the parser stays lenient about the spelling.
+    pub archived: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -25,14 +28,20 @@ pub struct CreateChatBody {
     pub system_prompt: Option<String>,
 }
 
-/// PATCH accepts either field alone or both together; a body with neither is
-/// a no-op request and is rejected rather than silently succeeding.
+/// PATCH accepts any single field or combination; a body with none of them
+/// is a no-op request and is rejected rather than silently succeeding.
 #[derive(Deserialize)]
 pub struct UpdateChatBody {
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// Pin the chat to the top of the list (false unpins).
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    /// Move the chat to / out of the archive.
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 /// Normalize a submitted prompt: blank (or absent) means "use global" and is
@@ -49,7 +58,11 @@ pub async fn list_chats(
     Query(params): Query<ListQuery>,
 ) -> Result<Json<Vec<ChatRow>>, AppError> {
     let q = params.q.unwrap_or_default();
-    Ok(Json(state.db.list_chats(&q)?))
+    let archived = params
+        .archived
+        .as_deref()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    Ok(Json(state.db.list_chats(&q, archived)?))
 }
 
 pub async fn create_chat(
@@ -74,7 +87,11 @@ pub async fn update_chat(
     Path(id): Path<i64>,
     Json(body): Json<UpdateChatBody>,
 ) -> Result<StatusCode, AppError> {
-    if body.title.is_none() && body.system_prompt.is_none() {
+    if body.title.is_none()
+        && body.system_prompt.is_none()
+        && body.pinned.is_none()
+        && body.archived.is_none()
+    {
         return Err(AppError::BadRequest("nothing to update".into()));
     }
     if state.db.get_chat(id)?.is_none() {
@@ -85,6 +102,9 @@ pub async fn update_chat(
     }
     if let Some(s) = body.system_prompt.as_deref() {
         state.db.set_chat_system_prompt(id, norm_prompt(Some(s)).as_deref())?;
+    }
+    if body.pinned.is_some() || body.archived.is_some() {
+        state.db.set_chat_flags(id, body.pinned, body.archived)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

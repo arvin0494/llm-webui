@@ -3041,3 +3041,460 @@ async fn fork_attachment_files_are_independent() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn pin_sorts_first_and_archive_hides() {
+    let dir = temp_dir("pin-archive");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let c1 = create_chat(&client, &app_url, "m").await;
+    let c2 = create_chat(&client, &app_url, "m").await;
+    let c3 = create_chat(&client, &app_url, "m").await;
+
+    // Newest activity first.
+    let list: Value = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let ids: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![c3, c2, c1]);
+
+    // Pin the oldest chat: it floats to the top.
+    let st = client
+        .patch(format!("{app_url}/api/chats/{c1}"))
+        .json(&json!({ "pinned": true }))
+        .send()
+        .await
+        .expect("pin")
+        .status();
+    assert_eq!(st.as_u16(), 204);
+    let list: Value = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let ids: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![c1, c3, c2]);
+    assert_eq!(list[0]["pinned"], true);
+
+    // Archive the middle chat: gone from the default list, shown with the flag.
+    let st = client
+        .patch(format!("{app_url}/api/chats/{c2}"))
+        .json(&json!({ "archived": true }))
+        .send()
+        .await
+        .expect("archive")
+        .status();
+    assert_eq!(st.as_u16(), 204);
+    let list: Value = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let ids: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![c1, c3]);
+    let arch: Value = client
+        .get(format!("{app_url}/api/chats?archived=1"))
+        .send()
+        .await
+        .expect("arch")
+        .json()
+        .await
+        .expect("json");
+    let aids: Vec<i64> = arch
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(aids, vec![c2]);
+    // The word form works too.
+    let arch2: Value = client
+        .get(format!("{app_url}/api/chats?archived=true"))
+        .send()
+        .await
+        .expect("arch2")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(arch2.as_array().unwrap().len(), 1);
+
+    // Unarchive brings it back (still below the pinned one).
+    client
+        .patch(format!("{app_url}/api/chats/{c2}"))
+        .json(&json!({ "archived": false }))
+        .send()
+        .await
+        .expect("unarchive");
+    let list: Value = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    let ids: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![c1, c3, c2]);
+
+    // A flag-only PATCH on an unknown chat is a 404; an empty body is a 400.
+    let st = client
+        .patch(format!("{app_url}/api/chats/999999"))
+        .json(&json!({ "pinned": true }))
+        .send()
+        .await
+        .expect("404")
+        .status();
+    assert_eq!(st.as_u16(), 404);
+    let st = client
+        .patch(format!("{app_url}/api/chats/{c1}"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("400")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn export_import_round_trip() {
+    let dir = temp_dir("export-import");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"first answer\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"second answer\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"third answer\"}}]}".into()],
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Upload a picture and use it on the first turn.
+    let up = upload_file(
+        &client,
+        &app_url,
+        PNG_BYTES.to_vec(),
+        "image/png",
+        "pic.png",
+    )
+    .await
+    .json::<Value>()
+    .await
+    .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+    let id = create_chat(&client, &app_url, "m").await;
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look at this", "attachment_ids": [up] }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    // Regenerate keeps "first answer" as an inactive variant.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look at this", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen");
+    let _ = resp.text().await.expect("body");
+    // Second turn.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "and again" }))
+        .send()
+        .await
+        .expect("send2");
+    let _ = resp.text().await.expect("body");
+
+    // Archive the chat: the export must still include it.
+    let st = client
+        .patch(format!("{app_url}/api/chats/{id}"))
+        .json(&json!({ "archived": true }))
+        .send()
+        .await
+        .expect("archive")
+        .status();
+    assert_eq!(st.as_u16(), 204);
+
+    let orig: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(orig["messages"].as_array().unwrap().len(), 4, "active view");
+
+    // --- export ---
+    let resp = client
+        .get(format!("{app_url}/api/export"))
+        .send()
+        .await
+        .expect("export");
+    assert!(
+        resp.headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .is_some(),
+        "download header set"
+    );
+    let dump: Value = resp.json().await.expect("json");
+    assert_eq!(dump["app"], "llm-webui");
+    assert_eq!(dump["chats"].as_array().unwrap().len(), 1);
+    let ec = &dump["chats"][0];
+    assert_eq!(ec["title"], orig["title"]);
+    assert_eq!(ec["archived"], true);
+    assert_eq!(ec["created_at"], orig["created_at"]);
+    let dumped = ec["messages"].as_array().unwrap().clone();
+    assert_eq!(dumped.len(), 5, "the inactive variant is dumped too");
+    assert_eq!(dumped[1]["is_active"], false);
+    assert!(dumped[2]["variant_of"].as_i64().is_some());
+    assert_eq!(dumped[0]["attachments"].as_array().unwrap().len(), 1);
+    let b64 = dumped[0]["attachments"][0]["data"]
+        .as_str()
+        .expect("b64 str");
+    assert!(!b64.is_empty());
+
+    // --- import: fresh chats, nothing overwritten ---
+    let imp: Value = client
+        .post(format!("{app_url}/api/import"))
+        .json(&dump)
+        .send()
+        .await
+        .expect("import")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(imp["chats"], 1);
+    assert_eq!(imp["messages"], 5);
+    assert_eq!(imp["attachments"], 1);
+
+    // The imported chat sits in the archive like the original.
+    let arch: Value = client
+        .get(format!("{app_url}/api/chats?archived=1"))
+        .send()
+        .await
+        .expect("arch")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(arch.as_array().unwrap().len(), 2);
+    let new_id = arch
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .find(|i| *i != id)
+        .expect("new chat id");
+
+    let ndetail: Value = client
+        .get(format!("{app_url}/api/chats/{new_id}"))
+        .send()
+        .await
+        .expect("get new")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(ndetail["title"], orig["title"]);
+    assert_eq!(ndetail["archived"], true, "flags restored");
+    assert_eq!(
+        ndetail["created_at"], orig["created_at"],
+        "timestamps restored"
+    );
+    let nmsgs = ndetail["messages"].as_array().unwrap().clone();
+    assert_eq!(nmsgs.len(), 4, "active view matches");
+    assert_eq!(nmsgs[0]["content"], "look at this");
+    assert_eq!(nmsgs[0]["created_at"], orig["messages"][0]["created_at"]);
+    // The regenerate set survived: both versions, the variant active.
+    let variants = nmsgs[1]["variants"].as_array().unwrap().clone();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0]["content"], "first answer");
+    assert_eq!(variants[1]["content"], "second answer");
+    assert_eq!(nmsgs[3]["content"], "third answer");
+
+    // Attachment bytes survived under a fresh id and file.
+    let n_att = nmsgs[0]["attachments"][0]["id"].as_i64().unwrap();
+    assert_ne!(n_att, up);
+    let bytes = client
+        .get(format!("{app_url}/attachments/{n_att}"))
+        .send()
+        .await
+        .expect("att")
+        .bytes()
+        .await
+        .expect("bytes");
+    assert_eq!(bytes.as_ref(), &PNG_BYTES[..]);
+    // The original still serves its own file.
+    let bytes = client
+        .get(format!("{app_url}/attachments/{up}"))
+        .send()
+        .await
+        .expect("att orig")
+        .bytes()
+        .await
+        .expect("bytes");
+    assert_eq!(bytes.as_ref(), &PNG_BYTES[..]);
+
+    // Importing the same file again creates yet another chat.
+    client
+        .post(format!("{app_url}/api/import"))
+        .json(&dump)
+        .send()
+        .await
+        .expect("import2");
+    let arch: Value = client
+        .get(format!("{app_url}/api/chats?archived=1"))
+        .send()
+        .await
+        .expect("arch2")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(arch.as_array().unwrap().len(), 3);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn import_rejects_foreign_and_malformed_files() {
+    let dir = temp_dir("import-bad");
+    let cfg = temp_config(&dir);
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Not our file / a newer format.
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&json!({ "app": "other-thing", "version": 1, "chats": [] }))
+        .send()
+        .await
+        .expect("foreign")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&json!({ "app": "llm-webui", "version": 99, "chats": [] }))
+        .send()
+        .await
+        .expect("future")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+
+    // Unknown role / kind / bad base64 / forward variant reference.
+    let bad = |m: Value| {
+        json!({
+            "app": "llm-webui",
+            "version": 1,
+            "chats": [{ "title": "t", "model": "m", "messages": [m] }]
+        })
+    };
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&bad(json!({ "role": "system", "content": "x" })))
+        .send()
+        .await
+        .expect("role")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&bad(json!({
+            "role": "user", "content": "x",
+            "attachments": [{ "kind": "audio", "original_name": "a.mp3", "data": "" }]
+        })))
+        .send()
+        .await
+        .expect("kind")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&bad(json!({
+            "role": "user", "content": "x",
+            "attachments": [{ "kind": "image", "original_name": "a.png", "data": "not base64!!" }]
+        })))
+        .send()
+        .await
+        .expect("b64")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+    let st = client
+        .post(format!("{app_url}/api/import"))
+        .json(&bad(
+            json!({ "role": "user", "content": "x", "id": 1, "variant_of": 7 }),
+        ))
+        .send()
+        .await
+        .expect("variant")
+        .status();
+    assert_eq!(st.as_u16(), 400);
+
+    // None of the bad files imported anything.
+    let list: Value = client
+        .get(format!("{app_url}/api/chats"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    // A minimal valid file still imports.
+    let ok: Value = client
+        .post(format!("{app_url}/api/import"))
+        .json(&json!({
+            "app": "llm-webui", "version": 1,
+            "chats": [{ "title": "bare", "model": "m" }]
+        }))
+        .send()
+        .await
+        .expect("ok")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(ok["chats"], 1);
+    assert_eq!(ok["messages"], 0);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

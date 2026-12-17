@@ -10,6 +10,7 @@
   <div class="brand"><span id="brandIcon"></span>llm-webui</div>
   <button id="newChat"><span id="newChatIcon"></span>New chat</button>
   <div class="searchWrap"><span id="searchIcon"></span><input type="text" id="chatSearch" placeholder="Search chats… (Ctrl+K)"></div>
+  <div class="sideTools"><button id="archivedToggle" aria-pressed="false" title="Show archived chats"></button></div>
   <nav id="chatList"></nav>
   <div class="sideFoot">
     <span class="uAvatar"><span id="userIcon"></span></span>
@@ -158,7 +159,13 @@
     </details>
     <details class="setSec">
       <summary>Data</summary>
-      <p class="note">Chats are saved on the server (SQLite under data/). Export a chat as Markdown for a file backup.</p>
+      <p class="note">Chats are saved on the server (SQLite under data/). Export all chats as JSON for a full backup; a single chat exports as Markdown from the header.</p>
+      <div class="field row">
+        <button id="exportAll" class="ghostBtn">Export all chats</button>
+        <button id="importChats" class="ghostBtn">Import chats…</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+      </div>
+      <div id="dataStatus" class="memStatus"></div>
       <button id="deleteAll" class="dangerBtn">Delete all chats</button>
     </details>
     <div class="mFoot">
