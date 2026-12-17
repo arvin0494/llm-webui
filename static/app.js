@@ -507,13 +507,18 @@ async function openChat(id) {
   $('input').focus();
 }
 
-$('newChat').onclick = async () => {
+$('newChat').onclick = () => {
   if (aborter) aborter.abort();
-  try {
-    const chat = await api('POST', '/api/chats', { model: $('model').value.trim() });
-    await refreshList();
-    await openChat(chat.id);
-  } catch (e) { alert('Could not create chat: ' + e.message); }
+  // Draft state: no chat is persisted until the first message is sent
+  // (send() creates one lazily), so clicking "New chat" and walking away
+  // never leaves an empty "Untitled" chat behind in the list.
+  currentId = null; currentChat = null; currentSysPrompt = '';
+  updateSysPromptBtn();
+  $('msgs').innerHTML = '';
+  refreshWelcome();
+  renderList();
+  document.body.classList.remove('show-side');
+  $('input').focus();
 };
 
 $('toggleSide').onclick = () => {
