@@ -217,6 +217,7 @@ async function loadSettings() {
   $('sSearxng').value = s.searxng_url || '';
   $('sMemAuto').checked = !!s.memory_auto_extract;
   $('sCompactAuto').checked = !!s.compact_auto;
+  $('sSttUrl').value = s.stt_url || '';
   ctxLimit = s.context_limit || 0;
   globalSysPrompt = s.system_prompt || '';
   updateCtxMeter();
@@ -233,6 +234,7 @@ async function saveSettings() {
     searxng_url: $('sSearxng').value.trim(),
     memory_auto_extract: $('sMemAuto').checked,
     compact_auto: $('sCompactAuto').checked,
+    stt_url: $('sSttUrl').value.trim(),
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key
@@ -1538,26 +1540,47 @@ function speakText(raw) {
   }
 }
 
-let recog = null;
-$('micBtn').onclick = () => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert('Voice input needs Chrome or Edge — this browser has no speech recognition.'); return; }
-  if (recog) { recog.stop(); return; }
-  recog = new SR();
-  recog.lang = voice.lang;
-  recog.interimResults = true;
-  recog.continuous = true;
-  const base = $('input').value ? $('input').value.replace(/\s*$/, ' ') : '';
-  $('micBtn').classList.add('recording');
-  recog.onresult = e => {
-    let heard = '';
-    for (const r of e.results) heard += r[0].transcript;
-    $('input').value = base + heard;
-    autosize();
+// Record-then-transcribe: browser speech recognition is blocked in
+// Chromium builds, so audio goes to our backend, which forwards it to
+// the model server's /audio/transcriptions (or [voice] stt_url).
+let recorder = null;
+$('micBtn').onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    alert('Microphone unavailable: ' + e.message);
+    return;
+  }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = async () => {
+    const type = recorder.mimeType || 'audio/webm';
+    recorder = null;
+    stream.getTracks().forEach(tr => tr.stop());
+    $('micBtn').classList.remove('recording');
+    try {
+      const r = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': type },
+        body: new Blob(chunks, { type }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      if (d.text) {
+        const cur = $('input').value;
+        $('input').value = (cur ? cur.replace(/\s*$/, ' ') : '') + d.text;
+        autosize();
+      }
+    } catch (e) {
+      alert('Transcription failed: ' + e.message);
+    }
+    $('input').focus();
   };
-  recog.onerror = e => { if (e.error !== 'aborted') alert('Voice input: ' + e.error); };
-  recog.onend = () => { recog = null; $('micBtn').classList.remove('recording'); $('input').focus(); };
-  recog.start();
+  recorder.start();
+  $('micBtn').classList.add('recording');
 };
 
 // --- shortcuts ---------------------------------------------------------------------

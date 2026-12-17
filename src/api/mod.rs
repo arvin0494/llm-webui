@@ -6,4 +6,5 @@ pub mod memories;
 pub mod settings;
 pub mod status;
 pub mod tools;
+pub mod transcribe;
 pub mod uploads;

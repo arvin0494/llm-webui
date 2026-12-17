@@ -9,7 +9,7 @@ use axum::{
     Router,
 };
 
-use crate::api::{backup, chats, completions, memories, settings, status, tools, uploads};
+use crate::api::{backup, chats, completions, memories, settings, status, tools, transcribe, uploads};
 use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
@@ -109,6 +109,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memories/compact", post(memories::compact_memories))
         .route("/api/status", get(status::status))
         .route("/api/image", get(tools::image_proxy))
+        .route("/api/transcribe", post(transcribe::transcribe))
         // Auth gate (no-op while [server] auth_token is empty). Layered
         // before the body limit so a denial never depends on body size.
         .layer(axum::middleware::from_fn_with_state(

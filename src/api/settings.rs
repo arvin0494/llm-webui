@@ -30,6 +30,7 @@ pub struct SettingsView {
     searxng_url: String,
     memory_auto_extract: bool,
     compact_auto: bool,
+    stt_url: String,
 }
 
 /// Every field is optional: an absent field keeps the current value. This
@@ -49,6 +50,7 @@ pub struct SettingsPut {
     searxng_url: Option<String>,
     memory_auto_extract: Option<bool>,
     compact_auto: Option<bool>,
+    stt_url: Option<String>,
 }
 
 /// Masked hint for display: "••••" plus the last four characters, a bare
@@ -81,6 +83,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         searxng_url: cfg.searxng_url.clone(),
         memory_auto_extract: cfg.memory_auto_extract,
         compact_auto: cfg.compact_auto,
+        stt_url: cfg.stt_url.clone(),
     }
 }
 
@@ -170,6 +173,9 @@ pub async fn put_settings(
     }
     if let Some(b) = body.compact_auto {
         cfg.compact_auto = b;
+    }
+    if let Some(u) = body.stt_url {
+        cfg.stt_url = u.trim().trim_end_matches('/').to_string();
     }
     // Key rules: clear wins over a provided value; a non-empty value
     // replaces; absent or empty keeps. An explicit set/clear also drops the

@@ -155,7 +155,10 @@
         </select>
       </div>
       <label class="checkRow"><input type="checkbox" id="vAutoRead"> Read replies aloud automatically</label>
-      <p class="note">Uses the browser's built-in speech recognition and voices — nothing is sent to llm-webui's server. Recognition needs Chrome/Edge; Firefox may not support it.</p>
+      <div class="field"><label for="sSttUrl">Transcription server (blank = model server)</label>
+        <input type="text" id="sSttUrl" placeholder="http://localhost:8081/v1">
+      </div>
+      <p class="note">Dictation records in the browser and transcribes on your model server (or the transcription server above) — audio never leaves your network. Read-aloud uses the browser's built-in voices. The mic needs localhost or HTTPS.</p>
     </details>
     <details class="setSec">
       <summary>Appearance</summary>

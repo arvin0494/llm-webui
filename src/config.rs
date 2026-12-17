@@ -29,6 +29,8 @@ pub struct AppConfig {
     /// Compact automatically before a turn when the estimated context
     /// passes 70% of context_limit. Off by default.
     pub compact_auto: bool,
+    /// Transcription endpoint root; empty = use base_url (the model server).
+    pub stt_url: String,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -62,6 +64,7 @@ impl Default for AppConfig {
             searxng_url: String::new(),
             memory_auto_extract: false,
             compact_auto: false,
+            stt_url: String::new(),
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -91,6 +94,13 @@ struct FileConfig {
     memory: MemorySec,
     #[serde(default)]
     compact: CompactSec,
+    #[serde(default)]
+    voice: VoiceSec,
+}
+
+#[derive(Default, Deserialize)]
+struct VoiceSec {
+    stt_url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -135,6 +145,12 @@ struct OutConfig {
     search: OutSearch,
     memory: OutMemory,
     compact: OutCompact,
+    voice: OutVoice,
+}
+
+#[derive(Serialize)]
+struct OutVoice {
+    stt_url: String,
 }
 
 #[derive(Serialize)]
@@ -285,6 +301,9 @@ impl AppConfig {
                         if let Some(b) = file.compact.auto {
                             cfg.compact_auto = b;
                         }
+                        if let Some(u) = file.voice.stt_url {
+                            cfg.stt_url = u;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -327,6 +346,7 @@ impl AppConfig {
         cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
         cfg.memory_auto_extract = env_bool("LLMWEBUI_MEMORY_AUTO", cfg.memory_auto_extract);
         cfg.compact_auto = env_bool("LLMWEBUI_COMPACT_AUTO", cfg.compact_auto);
+        cfg.stt_url = env_str("LLMWEBUI_STT_URL", cfg.stt_url);
         cfg.db_path = env_path("LLMWEBUI_DB_PATH", cfg.db_path);
         cfg.data_dir = env_path("LLMWEBUI_DATA_DIR", cfg.data_dir);
         cfg.config_path = env_path("LLMWEBUI_CONFIG_PATH", cfg.config_path);
@@ -383,6 +403,9 @@ impl AppConfig {
             },
             compact: OutCompact {
                 auto: self.compact_auto,
+            },
+            voice: OutVoice {
+                stt_url: self.stt_url.clone(),
             },
         };
         let text = toml::to_string_pretty(&out)
