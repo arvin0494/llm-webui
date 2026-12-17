@@ -526,10 +526,15 @@ marked.use({
       // the sandboxed artifacts panel (see the click delegation below).
       const preview = previewKind(lang)
         ? '<button type="button" class="previewCode">Preview</button>' : '';
+      // Syntax highlighting when the fence names a known language;
+      // hljs escapes the code itself, unknown languages stay plain.
+      const body = (lang && window.hljs && hljs.getLanguage(lang))
+        ? hljs.highlight(tok.text, { language: lang }).value
+        : esc(tok.text);
       return '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
         '<span class="codeBtns">' + preview +
         '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption>' +
-        '<pre><code>' + esc(tok.text) + '</code></pre></figure>';
+        '<pre><code class="hljs">' + body + '</code></pre></figure>';
     },
     link(tok) {
       const title = tok.title ? ' title="' + esc(tok.title) + '"' : '';

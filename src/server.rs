@@ -20,6 +20,7 @@ const APP_JS: &str = include_str!("../static/app.js");
 // Vendored frontend libraries (see static/VENDOR.md for provenance).
 const MARKED_JS: &str = include_str!("../static/vendor/marked.min.js");
 const PURIFY_JS: &str = include_str!("../static/vendor/purify.min.js");
+const HIGHLIGHT_JS: &str = include_str!("../static/vendor/highlight.min.js");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -50,6 +51,13 @@ async fn purify_js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], PURIFY_JS)
 }
 
+async fn highlight_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        HIGHLIGHT_JS,
+    )
+}
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
@@ -57,6 +65,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app.js", get(app_js))
         .route("/vendor/marked.min.js", get(marked_js))
         .route("/vendor/purify.min.js", get(purify_js))
+        .route("/vendor/highlight.min.js", get(highlight_js))
         .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(

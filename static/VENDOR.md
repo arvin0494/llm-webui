@@ -9,6 +9,7 @@ casually: record every change here.
 |------|---------|---------|---------|
 | `marked.min.js` | [marked](https://github.com/markedjs/marked) | 18.4.2 | MIT |
 | `purify.min.js` | [DOMPurify](https://github.com/cure53/DOMPurify) | 3.5.1 | MPL-2.0 |
+| `highlight.min.js` | [highlight.js](https://github.com/highlightjs/highlight.js) | 11.11.1 | BSD-3-Clause |
 
 ## Provenance
 
@@ -22,6 +23,9 @@ casually: record every change here.
   (`https://cdn.jsdelivr.net/npm/dompurify@3.5.1/dist/purify.min.js`, same file
   as in the tarball `https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz`).
   sha256: `a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64`
+- `highlight.min.js` — the highlight.js 11.11.1 common bundle (36 languages)
+  from cdnjs (`https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js`).
+  sha256: `c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381`
 
 ## Notes
 

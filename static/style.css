@@ -220,3 +220,17 @@ details.think .t { padding:0 12px 10px; color:var(--muted); font-size:13.5px; wh
   body.show-side aside { transform:translateX(0); }
   #model { width:150px; }
 }
+/* highlight.js token colors (dark, orange-accent friendly) */
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-template-tag { color:#ff7b72; }
+.hljs-string, .hljs-regexp, .hljs-meta .hljs-string { color:#a5d6ff; }
+.hljs-number, .hljs-literal { color:#79c0ff; }
+.hljs-title, .hljs-title.function_, .hljs-section { color:#d2a8ff; }
+.hljs-title.class_, .hljs-type, .hljs-built_in { color:#ffa657; }
+.hljs-comment, .hljs-quote { color:#8b949e; font-style:italic; }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-selector-id, .hljs-selector-class { color:#79c0ff; }
+.hljs-name, .hljs-tag { color:#7ee787; }
+.hljs-symbol, .hljs-bullet, .hljs-link { color:#a5d6ff; }
+.hljs-emphasis { font-style:italic; }
+.hljs-strong { font-weight:700; }
+.hljs-addition { color:#aff5b4; background:rgba(46,160,67,.15); }
+.hljs-deletion { color:#ffdcd7; background:rgba(248,81,73,.15); }
