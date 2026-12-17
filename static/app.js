@@ -101,6 +101,10 @@ const FONTS = {
   sans: 'system-ui,"Segoe UI",sans-serif',
   serif: 'Georgia,"Times New Roman",serif',
   mono: 'ui-monospace,"Cascadia Code",Consolas,monospace',
+  // claude.ai body text is Tiempos (proprietary); Georgia is the closest
+  // widely-installed serif. Fira Code applies when installed locally.
+  claude: '"Tiempos Text",Georgia,"Times New Roman",serif',
+  fira: '"Fira Code",ui-monospace,"Cascadia Code",Consolas,monospace',
 };
 const appearance = Object.assign(
   { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100 },

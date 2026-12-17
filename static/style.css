@@ -95,7 +95,7 @@ header { display:flex; align-items:center; gap:6px; padding:8px 12px; border-bot
 .msgBody blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--muted); }
 .msgBody hr { border:none; border-top:1px solid var(--line); margin:12px 0; }
 .msgBody img.att, .msgBody video.att { max-width:340px; width:100%; border-radius:10px; display:block; margin-top:8px; border:1px solid var(--line); }
-.msgBody code { font-family:ui-monospace,"Cascadia Code",monospace; font-size:.9em; background:var(--panel2); border-radius:5px; padding:1px 5px; }
+.msgBody code { font-family:"Fira Code",ui-monospace,"Cascadia Code",monospace; font-size:.9em; background:var(--panel2); border-radius:5px; padding:1px 5px; }
 .msgBody pre { margin:0; }
 figure.code { position:relative; background:var(--code-bg); border:1px solid var(--line); border-radius:10px; margin:10px 0; }
 figure.code figcaption { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); font-size:11.5px; color:var(--faint); }
