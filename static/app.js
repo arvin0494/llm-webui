@@ -108,7 +108,7 @@ const FONTS = {
   fira: '"Fira Code",ui-monospace,"Cascadia Code",Consolas,monospace',
 };
 const appearance = Object.assign(
-  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: true },
+  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: false },
   JSON.parse(localStorage.getItem('llmwebui-appearance') || '{}')
 );
 function applyAppearance() {
