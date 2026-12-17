@@ -84,6 +84,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/chats/{id}/messages/{mid}/activate",
             patch(chats::activate_message),
         )
+        .route("/api/chats/{id}/fork", post(chats::fork_chat))
         .route("/api/uploads", post(uploads::upload))
         .route("/attachments/{id}", get(uploads::get_attachment))
         .route(

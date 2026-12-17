@@ -48,6 +48,7 @@ const I = {
   regen: S('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>', 1.7),
   chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
   chevL: S('<path d="m15 6-6 6 6 6"/>', 2),
+  fork: S('<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>', 1.7),
   chevD: S('<path d="m6 9 6 6 6-6"/>', 2),
   prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7)
 };
@@ -597,6 +598,9 @@ function addMsg(role, text, opts) {
   }
   const cp = document.createElement('button'); cp.className = 'iconBtn copyMsg'; cp.title = 'Copy'; cp.innerHTML = I.copy;
   acts.appendChild(cp);
+  const fk = document.createElement('button'); fk.className = 'iconBtn forkMsg'; fk.title = 'Fork from here'; fk.innerHTML = I.fork;
+  fk.onclick = () => forkMessage(row);
+  acts.appendChild(fk);
   const meta = document.createElement('span'); meta.className = 'meta'; acts.appendChild(meta);
   main.append(head, body, acts);
   row.append(av, main);
@@ -611,6 +615,21 @@ function addRegen(row) {
   rg.onclick = regenerate;
   const meta = row.querySelector('.meta');
   row.querySelector('.actions').insertBefore(rg, meta);
+}
+
+// Fork: branch the conversation at this message. The server copies the
+// active prefix (and the attachment files) into a new chat, which we open.
+async function forkMessage(row) {
+  if (currentId === null || !row.dataset.mid || aborter) return;
+  try {
+    const nc = await api('POST', '/api/chats/' + currentId + '/fork', {
+      up_to_message_id: Number(row.dataset.mid),
+    });
+    await refreshList(); // the fork chat belongs in the sidebar right away
+    await openChat(nc.id);
+  } catch (e) {
+    alert('Fork failed: ' + e.message);
+  }
 }
 function renderMessages(msgs) {
   const box = $('msgs'); box.innerHTML = '';

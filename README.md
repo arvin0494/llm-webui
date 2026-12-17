@@ -13,6 +13,9 @@ binary.
 
 - Streaming chat with stop/regenerate, collapsible reasoning, per-chat model
   and system prompt (global prompt in Settings, per-chat override in header)
+- Edit an earlier question (truncate + rerun), regenerate keeps previous
+  replies as switchable versions (`< 2/3 >`), and Fork branches any message
+  into a new chat — attachment files are copied, never shared between chats
 - Real markdown (vendored marked + DOMPurify, no CDN): tables, code blocks
   with Copy, and an artifacts-style right-hand preview panel for HTML/MD/text
   (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)

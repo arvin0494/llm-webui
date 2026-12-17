@@ -2810,3 +2810,234 @@ async fn edit_truncation_removes_variants() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- fork ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn fork_copies_prefix_only() {
+    let dir = temp_dir("fork-prefix");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"answer three\"}}]}".into()],
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Turn 1, a regenerate (a variant set), then turn 2.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "question one" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "question one", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen");
+    let _ = resp.text().await.expect("body");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "question two" }))
+        .send()
+        .await
+        .expect("send2");
+    let _ = resp.text().await.expect("body2");
+
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let msgs = detail["messages"].as_array().unwrap().clone();
+    assert_eq!(msgs.len(), 4, "two turns, the reply one active variant");
+    let a_active = msgs[1]["id"].as_i64().unwrap();
+    let u2 = msgs[2]["id"].as_i64().unwrap();
+
+    // Fork at the active assistant message: the prefix is the question and
+    // that reply — the inactive variant stays behind.
+    let forked: Value = client
+        .post(format!("{app_url}/api/chats/{id}/fork"))
+        .json(&json!({ "up_to_message_id": a_active }))
+        .send()
+        .await
+        .expect("fork")
+        .json()
+        .await
+        .expect("fork json");
+    let fork_id = forked["id"].as_i64().unwrap();
+    assert_eq!(forked["title"], "question one (fork)");
+    assert_eq!(forked["model"], "m");
+    let fdetail: Value = client
+        .get(format!("{app_url}/api/chats/{fork_id}"))
+        .send()
+        .await
+        .expect("get fork")
+        .json()
+        .await
+        .expect("json fork");
+    let fmsgs = fdetail["messages"].as_array().unwrap().clone();
+    assert_eq!(fmsgs.len(), 2, "only the active prefix is copied");
+    assert_eq!(fmsgs[0]["role"], "user");
+    assert_eq!(fmsgs[1]["role"], "assistant");
+    assert_eq!(fmsgs[1]["content"], "answer two");
+    assert!(
+        fmsgs[1].get("variants").is_none(),
+        "variants are not copied"
+    );
+
+    // Forking at the second question includes both turns.
+    let forked2: Value = client
+        .post(format!("{app_url}/api/chats/{id}/fork"))
+        .json(&json!({ "up_to_message_id": u2 }))
+        .send()
+        .await
+        .expect("fork2")
+        .json()
+        .await
+        .expect("fork2 json");
+    let f2: Value = client
+        .get(format!(
+            "{}/api/chats/{}",
+            app_url,
+            forked2["id"].as_i64().unwrap()
+        ))
+        .send()
+        .await
+        .expect("get fork2")
+        .json()
+        .await
+        .expect("json fork2");
+    assert_eq!(f2["messages"].as_array().unwrap().len(), 3);
+
+    // The original is untouched, and an unknown message is a 404.
+    let odetail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get orig")
+        .json()
+        .await
+        .expect("json orig");
+    assert_eq!(odetail["messages"].as_array().unwrap().len(), 4);
+    let status = client
+        .post(format!("{app_url}/api/chats/{id}/fork"))
+        .json(&json!({ "up_to_message_id": 999999 }))
+        .send()
+        .await
+        .expect("fork bad")
+        .status();
+    assert_eq!(status.as_u16(), 404);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn fork_attachment_files_are_independent() {
+    let dir = temp_dir("fork-att");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Chunks(vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}".into(),
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Upload a picture and send it as the first message.
+    let up = upload_file(
+        &client,
+        &app_url,
+        PNG_BYTES.to_vec(),
+        "image/png",
+        "pic.png",
+    )
+    .await
+    .json::<Value>()
+    .await
+    .expect("json")["id"]
+        .as_i64()
+        .expect("id");
+    let id = create_chat(&client, &app_url, "m").await;
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "look at this", "attachment_ids": [up] }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let u1 = detail["messages"][0]["id"].as_i64().unwrap();
+    let atts = detail["messages"][0]["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 1);
+
+    // Fork at that message: the fork gets its own attachment row...
+    let forked: Value = client
+        .post(format!("{app_url}/api/chats/{id}/fork"))
+        .json(&json!({ "up_to_message_id": u1 }))
+        .send()
+        .await
+        .expect("fork")
+        .json()
+        .await
+        .expect("fork json");
+    let fork_id = forked["id"].as_i64().unwrap();
+    let fdetail: Value = client
+        .get(format!("{app_url}/api/chats/{fork_id}"))
+        .send()
+        .await
+        .expect("get fork")
+        .json()
+        .await
+        .expect("json fork");
+    let f_att = fdetail["messages"][0]["attachments"][0]["id"]
+        .as_i64()
+        .unwrap();
+    assert_ne!(f_att, up, "the fork gets its own attachment row");
+
+    // ...and its own file: serving works now, and survives deleting the
+    // original chat (which removes the original file).
+    let status = client
+        .get(format!("{app_url}/attachments/{f_att}"))
+        .send()
+        .await
+        .expect("get att")
+        .status();
+    assert_eq!(status.as_u16(), 200);
+    let status = client
+        .delete(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("delete")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+    let status = client
+        .get(format!("{app_url}/attachments/{f_att}"))
+        .send()
+        .await
+        .expect("get att2")
+        .status();
+    assert_eq!(status.as_u16(), 200, "the fork file is an independent copy");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

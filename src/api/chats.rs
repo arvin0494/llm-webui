@@ -161,6 +161,64 @@ pub async fn activate_message(
     }
 }
 
+#[derive(Deserialize)]
+pub struct ForkBody {
+    /// Copy messages up to and including this one into the new chat.
+    pub up_to_message_id: i64,
+}
+
+/// POST /api/chats/{id}/fork — branch the conversation at a message: a new
+/// chat copying the active messages up to and including that one, title
+/// "<old title> (fork)", same model and system prompt. Attachment files are
+/// copied so no two chats ever share one. Returns the new chat.
+pub async fn fork_chat(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<ForkBody>,
+) -> Result<Json<ChatRow>, AppError> {
+    let mid = body.up_to_message_id;
+    let belongs = state
+        .db
+        .get_message(mid)?
+        .filter(|m| m.chat_id == id)
+        .is_some();
+    if !belongs {
+        return Err(AppError::NotFound(format!(
+            "message {mid} not found in chat {id}"
+        )));
+    }
+    let (new_chat, copies) = state
+        .db
+        .fork_chat(id, mid)?
+        .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
+    // Copy each attachment file under the fork's own name ({id}.{ext}),
+    // the same layout the upload handler uses.
+    let data_dir = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| AppError::Internal("config mutex poisoned".into()))?;
+        cfg.data_dir.clone()
+    };
+    let dir = data_dir.join("attachments");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::Internal(format!("cannot create attachment dir: {e}")))?;
+    for (att_id, src) in copies {
+        let ext = std::path::Path::new(&src)
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_else(|| "bin".to_string());
+        let dest = dir.join(format!("{att_id}.{ext}"));
+        std::fs::copy(&src, &dest)
+            .map_err(|e| AppError::Internal(format!("cannot copy attachment {att_id}: {e}")))?;
+        let dest_str = dest
+            .to_str()
+            .ok_or_else(|| AppError::Internal(format!("attachment {att_id} path not utf-8")))?;
+        state.db.set_attachment_path(att_id, dest_str)?;
+    }
+    Ok(Json(new_chat))
+}
+
 pub async fn delete_chat(
     State(state): State<AppState>,
     Path(id): Path<i64>,

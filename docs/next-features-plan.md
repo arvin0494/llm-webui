@@ -1,6 +1,9 @@
 # Next features plan
 
-Status: Phases 1, 2, and 5 done 2026-12-16 (system prompt `f176a71a`,
+Status: Phases 1, 2, 3, and 5 done. Phase 3 landed 2026-12-17 as three
+commits per the split request: edit user message (`084a6720`), regenerate
+versions with a switcher (`6b89f442`), fork chat from any message (this
+commit). Phases 1, 2, and 5 done 2026-12-16 (system prompt `f176a71a`,
 markdown `8c1bfd7f`, web search `4fdf93a1` + Pi fix `a67e4acc`, search
 images/proxy `cf607cea`/`e3909bdc`/`b5c58c56`, fetch_url vision `4ff5d653`);
 Phase 5 was pulled forward ahead of 3-4 at the user's request. Inline HTML
@@ -8,7 +11,8 @@ preview done earlier (`9165ed10`, panel `a47c78d6`, auto-open `38bb5915`).
 Also done outside this plan 2026-12-17: appearance settings (`24c46924`,
 fonts `a0ac58a8`), memory + auto-extract (`617ee1b0`, `867405e2`),
 collapsible Settings + memory compaction (`4d0de33f`), scroll auto-follow
-release (`46d64a77`). Remaining: Phases 3, 4, 6, 7. Build one phase at a
+release (`46d64a77`), thinking-collapse toggle (`92e5d0c0`), new-chat
+draft (`6ca2be70`). Remaining: Phases 4, 6, 7. Build one phase at a
 time, in order;
 each phase is one commit and must leave `cargo test` green. English comments
 only. No CDN, no frontend build step, no new crate unless a phase says so.

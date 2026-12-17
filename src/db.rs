@@ -385,6 +385,89 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// Branch a conversation: a new chat copying the active messages up to
+    /// and including `up_to_message_id` — inactive regenerate variants stay
+    /// behind, only the active text is copied — with the same model and
+    /// system prompt and the title "<old title> (fork)". Attachment rows
+    /// are copied as new rows with an empty path; the returned
+    /// (attachment id, source file path) pairs are for the caller to copy
+    /// the files, because two chats must never share one file. None when
+    /// the chat does not exist.
+    pub fn fork_chat(
+        &self,
+        chat_id: i64,
+        up_to_message_id: i64,
+    ) -> rusqlite::Result<Option<(ChatRow, Vec<(i64, String)>)>> {
+        let old: Option<(String, String, Option<String>)> = {
+            let conn = self.lock();
+            conn.query_row(
+                "SELECT title, model, system_prompt FROM chats WHERE id = ?1",
+                params![chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        };
+        let Some((title, model, sys_prompt)) = old else {
+            return Ok(None);
+        };
+        let mut new_chat = self.create_chat(&model, sys_prompt.as_deref())?;
+        let fork_title = format!("{title} (fork)");
+        self.rename_chat(new_chat.id, &fork_title)?;
+        new_chat.title = fork_title;
+        let conn = self.lock();
+        // Copy the active prefix, keeping the original timestamps.
+        let mut stmt = conn.prepare(
+            "SELECT id, role, content, reasoning, meta, created_at FROM messages
+             WHERE chat_id = ?1 AND is_active = 1 AND id <= ?2 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id, up_to_message_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut mapping: Vec<(i64, i64)> = Vec::new();
+        for row in rows {
+            let (old_id, role, content, reasoning, meta, created_at) = row?;
+            conn.execute(
+                "INSERT INTO messages (chat_id, role, content, reasoning, meta, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![new_chat.id, role, content, reasoning, meta, created_at],
+            )?;
+            mapping.push((old_id, conn.last_insert_rowid()));
+        }
+        // Copy the attachment rows of the copied messages; the file bytes
+        // are the caller's job (the pairs below say what to copy).
+        let mut copies: Vec<(i64, String)> = Vec::new();
+        for (old_id, new_msg_id) in &mapping {
+            let mut astmt = conn.prepare(
+                "SELECT kind, file_path, original_name FROM attachments
+                 WHERE message_id = ?1 ORDER BY id ASC",
+            )?;
+            let arows = astmt.query_map(params![old_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for a in arows {
+                let (kind, file_path, original_name) = a?;
+                conn.execute(
+                    "INSERT INTO attachments (message_id, kind, file_path, original_name)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![new_msg_id, kind, "", original_name],
+                )?;
+                copies.push((conn.last_insert_rowid(), file_path));
+            }
+        }
+        Ok(Some((new_chat, copies)))
+    }
+
     /// Append a message; reasoning/meta stay NULL unless provided.
     pub fn add_message(
         &self,
