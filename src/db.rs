@@ -453,6 +453,22 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// Replace every memory in one transaction (compaction). Rows are
+    /// inserted oldest-last so list order (newest first) matches `rows`.
+    pub fn replace_memories(&self, rows: &[(String, String)]) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM memories", [])?;
+        let now = now_millis();
+        for (i, (text, source)) in rows.iter().rev().enumerate() {
+            tx.execute(
+                "INSERT INTO memories (text, source, created_at) VALUES (?1, ?2, ?3)",
+                params![text, source, now + i as i64],
+            )?;
+        }
+        tx.commit()
+    }
+
     /// The most recent user message of a chat — the user side of the latest
     /// exchange, used by the background memory extractor.
     pub fn last_user_message(&self, chat_id: i64) -> rusqlite::Result<Option<String>> {

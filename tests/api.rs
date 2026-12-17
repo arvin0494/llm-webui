@@ -2273,3 +2273,79 @@ async fn auto_extract_garbage_reply_changes_nothing() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+
+/// Compaction merges duplicates/contradictions via the model reply and
+/// replaces the list; a manual fact that survives keeps its source.
+#[tokio::test]
+async fn memory_compaction_merges_and_keeps_manual() {
+    let dir = temp_dir("mem-compact");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Extraction {
+        chunks: vec![],
+        reply: "[\"Owns an ASUS TUF A16 laptop\", \"Prefers Taglish\"]".to_string(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    cfg.model = "m".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    add_memory(&client, &app_url, "Prefers Taglish").await;
+    add_memory(&client, &app_url, "Owns an ASUS TUF A15 laptop").await;
+    add_memory(&client, &app_url, "Owns an ASUS TUF A16 laptop").await;
+
+    let mems: Vec<Value> = client
+        .post(format!("{app_url}/api/memories/compact"))
+        .send()
+        .await
+        .expect("compact")
+        .json()
+        .await
+        .expect("compact json");
+    assert_eq!(mems.len(), 2, "merged list: {mems:?}");
+    let manual: Vec<&Value> = mems.iter().filter(|m| m["source"] == "manual").collect();
+    assert_eq!(manual.len(), 1);
+    assert_eq!(manual[0]["text"], "Prefers Taglish");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A garbage compaction reply changes nothing.
+#[tokio::test]
+async fn memory_compaction_garbage_leaves_table_untouched() {
+    let dir = temp_dir("mem-compact-garbage");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Extraction {
+        chunks: vec![],
+        reply: "sorry, no array here".to_string(),
+    })
+    .await;
+    cfg.base_url = mock_url;
+    cfg.model = "m".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    add_memory(&client, &app_url, "Fact one").await;
+    add_memory(&client, &app_url, "Fact two").await;
+
+    let status = client
+        .post(format!("{app_url}/api/memories/compact"))
+        .send()
+        .await
+        .expect("compact")
+        .status();
+    assert!(!status.is_success(), "garbage compaction errors: {status}");
+
+    let mems: Vec<Value> = client
+        .get(format!("{app_url}/api/memories"))
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("list json");
+    assert_eq!(mems.len(), 2, "table untouched");
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

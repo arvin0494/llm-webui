@@ -300,6 +300,21 @@ async function addMemory() {
   await loadMemories();
 }
 
+$('memCompact').onclick = async () => {
+  if (!confirm('Merge duplicate memories and drop contradictions (newest wins)?')) return;
+  const btn = $('memCompact');
+  btn.disabled = true;
+  const before = document.querySelectorAll('#memList .memRow').length;
+  try {
+    const mems = await api('POST', '/api/memories/compact');
+    await loadMemories();
+    $('memStatus').textContent = 'Compacted: ' + before + ' -> ' + mems.length + ' memories.';
+  } catch (e) {
+    $('memStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally {
+    btn.disabled = false;
+  }
+};
 $('memAdd').onclick = addMemory;
 $('memInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMemory(); } });
 

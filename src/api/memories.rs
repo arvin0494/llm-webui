@@ -354,3 +354,103 @@ mod tests {
         assert_eq!(dedupe_key(&long), dedupe_key(&format!("{long} tail")));
     }
 }
+
+const COMPACT_SYSTEM: &str = "You compact a list of remembered facts about the user. Reply with ONLY a JSON array of short strings: the merged durable facts. Merge duplicates and near-duplicates into one entry. When facts contradict each other, keep the NEWEST (the list is newest first). Drop transient or trivial entries. Keep facts marked [manual] unless a newer fact contradicts them. Aim for a total under 1500 characters. No prose, no markdown, no code fences.";
+
+/// POST /api/memories/compact — ask the configured model to merge the whole
+/// list (duplicates, contradictions newest-wins), then replace the table in
+/// one transaction. Any failure leaves the table untouched.
+pub async fn compact_memories(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<MemoryRow>>, AppError> {
+    let existing = state.db.list_memories()?;
+    if existing.len() < 2 {
+        return Ok(Json(existing));
+    }
+    let (base_url, api_key, model) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| AppError::Internal("config lock poisoned".into()))?;
+        (cfg.base_url.clone(), cfg.api_key.clone(), cfg.model.clone())
+    };
+    if model.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "no model configured for compaction".into(),
+        ));
+    }
+    let listed: Vec<String> = existing
+        .iter()
+        .map(|m| format!("- [{}] {}", m.source, m.text))
+        .collect();
+    let request = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": COMPACT_SYSTEM },
+            { "role": "user", "content": format!(
+                "Remembered facts about the user, newest first:\n{}\n\n\
+                 Return the merged JSON array.",
+                listed.join("\n")
+            ) },
+        ],
+        "stream": false,
+        "temperature": 0,
+    });
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let mut req = state.http.post(&url).json(&request);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(&api_key);
+    }
+    let response = req
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("compaction request failed: {e}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "compaction upstream returned {}",
+            response.status()
+        )));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("compaction reply unreadable: {e}")))?;
+    let reply = body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default();
+    let array_str = first_json_array(reply)
+        .ok_or_else(|| AppError::Internal("compaction reply had no JSON array".into()))?;
+    let parsed: Value = serde_json::from_str(array_str)
+        .map_err(|e| AppError::Internal(format!("compaction array did not parse: {e}")))?;
+    let items = parsed
+        .as_array()
+        .ok_or_else(|| AppError::Internal("compaction reply was not an array".into()))?;
+
+    let manual_keys: std::collections::HashSet<String> = existing
+        .iter()
+        .filter(|m| m.source == "manual")
+        .map(|m| dedupe_key(&m.text))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for item in items {
+        let Some(raw) = item.as_str() else { continue };
+        let text: String = raw.trim().chars().take(MAX_MEMORY_CHARS).collect();
+        if text.is_empty() || !seen.insert(dedupe_key(&text)) {
+            continue;
+        }
+        let source = if manual_keys.contains(&dedupe_key(&text)) {
+            "manual"
+        } else {
+            "auto"
+        };
+        rows.push((text, source.to_string()));
+    }
+    if rows.is_empty() {
+        return Err(AppError::Internal(
+            "compaction produced no facts; memories unchanged".into(),
+        ));
+    }
+    state.db.replace_memories(&rows)?;
+    Ok(Json(state.db.list_memories()?))
+}

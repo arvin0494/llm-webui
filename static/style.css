@@ -177,6 +177,13 @@ details.think .t { padding:0 12px 10px; color:var(--muted); font-size:13.5px; wh
 .mHead { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .mHead h2 { font-size:16px; margin:0; }
 #modal section { margin-bottom:20px; }
+#modal details.setSec { margin-bottom:6px; border:1px solid var(--line); border-radius:10px; padding:0 14px; }
+#modal details.setSec summary { list-style:none; cursor:pointer; font-size:13px; font-weight:600; color:var(--text); padding:11px 0; display:flex; align-items:center; gap:8px; user-select:none; }
+#modal details.setSec summary::-webkit-details-marker { display:none; }
+#modal details.setSec summary::before { content:""; width:7px; height:7px; border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(-45deg); transition:transform .15s; flex:0 0 auto; }
+#modal details.setSec[open] summary::before { transform:rotate(45deg); }
+#modal details.setSec[open] { padding-bottom:12px; }
+#memList { max-height:220px; overflow-y:auto; }
 #modal h3 { font-size:13px; font-weight:600; margin:0 0 10px; color:var(--text); }
 .field { display:flex; align-items:center; gap:10px; margin-bottom:9px; }
 .field > label { width:112px; flex:0 0 112px; font-size:13px; color:var(--muted); }

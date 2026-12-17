@@ -78,6 +78,7 @@ pub fn build_router(state: AppState) -> Router {
             get(memories::list_memories).post(memories::add_memory),
         )
         .route("/api/memories/{id}", delete(memories::delete_memory))
+        .route("/api/memories/compact", post(memories::compact_memories))
         .route("/api/status", get(status::status))
         .route("/api/image", get(tools::image_proxy))
         // Uploads are bounded by the configured cap; 0 rejects every upload
