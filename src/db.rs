@@ -57,6 +57,21 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         conn.execute_batch("ALTER TABLE chats ADD COLUMN system_prompt TEXT")?;
     }
+    // Regenerate versioning: variant_of points at the set's root row (NULL
+    // = normal row); is_active gates which version the chat shows and
+    // sends upstream. Both arrive on old databases here, guarded.
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'variant_of'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN variant_of INTEGER")?;
+    }
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'is_active'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")?;
+    }
     Ok(())
 }
 
@@ -118,6 +133,21 @@ pub struct MessageRow {
     pub meta: Option<String>,
     pub created_at: i64,
     pub attachments: Vec<AttachmentRow>,
+    /// For an active assistant row that is part of a regenerate variant
+    /// set: every version of that reply, oldest first, including itself.
+    /// Absent on normal rows (skipped in JSON when None).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variants: Option<Vec<MessageVersion>>,
+}
+
+/// One version of an assistant reply — the row the switcher renders when
+/// selected. Chat detail attaches the full set to the active row.
+#[derive(Serialize, Clone)]
+pub struct MessageVersion {
+    pub id: i64,
+    pub content: String,
+    pub reasoning: Option<String>,
+    pub meta: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -229,7 +259,34 @@ impl Db {
             )
             .optional()?;
         let Some(chat) = chat else { return Ok(None) };
-        let messages = messages_with_attachments(&conn, id)?;
+        let mut messages = messages_with_attachments(&conn, id)?;
+        // Attach each regenerate variant set to its active row, so the UI
+        // can switch versions without another request.
+        let sets = variant_sets(&conn, id)?;
+        if !sets.is_empty() {
+            let mut groups: Vec<(i64, Vec<MessageVersion>)> = Vec::new();
+            for (root, v) in sets {
+                match groups.iter_mut().find(|(r, _)| *r == root) {
+                    Some((_, vs)) => vs.push(v),
+                    None => groups.push((root, vec![v])),
+                }
+            }
+            for m in messages.iter_mut() {
+                if m.role != "assistant" {
+                    continue;
+                }
+                // The active row is usually a variant, not the root: match
+                // by membership in the set, not by the root id.
+                if let Some((_, vs)) = groups
+                    .iter()
+                    .find(|(_, vs)| vs.iter().any(|v| v.id == m.id))
+                {
+                    if vs.len() > 1 {
+                        m.variants = Some(vs.clone());
+                    }
+                }
+            }
+        }
         Ok(Some(ChatDetail { chat, messages }))
     }
 
@@ -346,7 +403,36 @@ impl Db {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Append an assistant reply as an alternative version of an existing
+    /// one (regenerate): `variant_of` points at the variant set's root row.
+    pub fn add_message_variant(
+        &self,
+        chat_id: i64,
+        role: &str,
+        content: &str,
+        reasoning: Option<&str>,
+        meta: Option<&str>,
+        variant_of: i64,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO messages (chat_id, role, content, reasoning, meta, created_at, variant_of)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                chat_id,
+                role,
+                content,
+                reasoning,
+                meta,
+                now_millis(),
+                variant_of
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
     /// Messages of one chat in insertion order, each with its attachments.
+    /// Inactive regenerate variants stay hidden.
     pub fn list_messages(&self, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
         let conn = self.lock();
         messages_with_attachments(&conn, chat_id)
@@ -444,25 +530,73 @@ impl Db {
         rows.collect()
     }
 
-    /// Current title of a chat, or None — used to decide auto-naming.
-    /// Delete every message after the last user message (regenerate
-    /// support). Attachments of deleted messages cascade away. Returns how
-    /// many messages were deleted; a chat without user messages is left
-    /// untouched.
-    pub fn truncate_after_last_user(&self, chat_id: i64) -> rusqlite::Result<usize> {
+    /// Regenerate support: deactivate the active assistant reply after the
+    /// last user message — it stays on disk as a version — and report the
+    /// variant root the new reply should carry: the deactivated row's own
+    /// `variant_of` when it was already a variant, its id when it was the
+    /// original reply. None when there is no reply to version.
+    pub fn deactivate_last_reply(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
         let conn = self.lock();
         let last_user: Option<i64> = conn.query_row(
             "SELECT MAX(id) FROM messages WHERE chat_id = ?1 AND role = 'user'",
             params![chat_id],
             |r| r.get::<_, Option<i64>>(0),
         )?;
-        match last_user {
-            Some(uid) => Ok(conn.execute(
-                "DELETE FROM messages WHERE chat_id = ?1 AND id > ?2",
-                params![chat_id, uid],
-            )?),
-            None => Ok(0),
+        let Some(last_user) = last_user else {
+            return Ok(None);
+        };
+        let active: Option<(i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT id, variant_of FROM messages
+                 WHERE chat_id = ?1 AND role = 'assistant' AND is_active = 1 AND id > ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![chat_id, last_user],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((rid, variant_of)) = active else {
+            return Ok(None);
+        };
+        conn.execute(
+            "UPDATE messages SET is_active = 0
+             WHERE chat_id = ?1 AND role = 'assistant' AND is_active = 1 AND id > ?2",
+            params![chat_id, last_user],
+        )?;
+        Ok(Some(variant_of.unwrap_or(rid)))
+    }
+
+    /// Make one variant the active row of its set: siblings off, this one
+    /// on. Returns the set's root id, or None when the row is not part of
+    /// a variant set (a lone reply has nothing to switch).
+    pub fn activate_variant(&self, chat_id: i64, message_id: i64) -> rusqlite::Result<Option<i64>> {
+        let conn = self.lock();
+        let variant_of: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT variant_of FROM messages
+                 WHERE id = ?1 AND chat_id = ?2 AND role = 'assistant'",
+                params![message_id, chat_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        let Some(variant_of) = variant_of else {
+            return Ok(None);
+        };
+        let root = variant_of.unwrap_or(message_id);
+        let siblings: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE variant_of = ?1 AND id != ?2",
+            params![root, message_id],
+            |r| r.get(0),
+        )?;
+        if variant_of.is_none() && siblings == 0 {
+            return Ok(None);
         }
+        conn.execute(
+            "UPDATE messages SET is_active = CASE WHEN id = ?1 THEN 1 ELSE 0 END
+             WHERE chat_id = ?2 AND role = 'assistant'
+               AND (id = ?1 OR id = ?3 OR variant_of = ?3)",
+            params![message_id, chat_id, root],
+        )?;
+        Ok(Some(root))
     }
 
     pub fn get_chat_title(&self, id: i64) -> rusqlite::Result<Option<String>> {
@@ -566,7 +700,35 @@ fn raw_message_from_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
         meta: r.get("meta")?,
         created_at: r.get("created_at")?,
         attachments: Vec::new(),
+        variants: None,
     })
+}
+
+/// Every assistant row that is part of a regenerate variant set — the
+/// variants themselves plus the roots they point at — each paired with
+/// its set's root id, oldest first.
+fn variant_sets(conn: &Connection, chat_id: i64) -> rusqlite::Result<Vec<(i64, MessageVersion)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, content, reasoning, meta, variant_of FROM messages
+         WHERE chat_id = ?1 AND role = 'assistant'
+           AND (variant_of IS NOT NULL
+                OR id IN (SELECT variant_of FROM messages WHERE variant_of IS NOT NULL))
+         ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![chat_id], |r| {
+        let id: i64 = r.get(0)?;
+        let variant_of: Option<i64> = r.get(4)?;
+        Ok((
+            variant_of.unwrap_or(id),
+            MessageVersion {
+                id,
+                content: r.get(1)?,
+                reasoning: r.get(2)?,
+                meta: r.get(3)?,
+            },
+        ))
+    })?;
+    rows.collect()
 }
 
 /// Messages plus their attachments in two queries (avoids a row-multiplying
@@ -574,7 +736,7 @@ fn raw_message_from_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
 fn messages_with_attachments(conn: &Connection, chat_id: i64) -> rusqlite::Result<Vec<MessageRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, chat_id, role, content, reasoning, meta, created_at
-         FROM messages WHERE chat_id = ?1 ORDER BY id ASC",
+         FROM messages WHERE chat_id = ?1 AND is_active = 1 ORDER BY id ASC",
     )?;
     let mut messages: Vec<MessageRow> = stmt
         .query_map(params![chat_id], raw_message_from_row)?
@@ -768,5 +930,108 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let other_msgs = db.list_messages(other.id).expect("other");
         assert_eq!(other_msgs[0].attachments.len(), 1);
+    }
+
+    #[test]
+    fn variant_rows_hidden_until_activated() {
+        let db = temp_db("variants_cycle");
+        let chat = db.create_chat("m", None).expect("create");
+        db.add_message(chat.id, "user", "q", None, None).expect("u");
+        let a1 = db
+            .add_message(chat.id, "assistant", "v1", None, None)
+            .expect("a1");
+        // First regenerate: the root is the original reply's id.
+        assert_eq!(db.deactivate_last_reply(chat.id).expect("deact1"), Some(a1));
+        let a2 = db
+            .add_message_variant(chat.id, "assistant", "v2", None, None, a1)
+            .expect("a2");
+        // Second regenerate: the root stays a1, v2 goes inactive.
+        assert_eq!(db.deactivate_last_reply(chat.id).expect("deact2"), Some(a1));
+        let a3 = db
+            .add_message_variant(chat.id, "assistant", "v3", None, None, a1)
+            .expect("a3");
+        let _ = a2;
+        // Only the newest version shows.
+        let msgs = db.list_messages(chat.id).expect("list");
+        assert_eq!(msgs.len(), 2, "user + active reply");
+        assert_eq!(msgs[1].content, "v3");
+        // Switching back to the root activates it, siblings off.
+        assert_eq!(db.activate_variant(chat.id, a1).expect("act1"), Some(a1));
+        let msgs = db.list_messages(chat.id).expect("list2");
+        assert_eq!(msgs[1].content, "v1");
+        // And to the middle version.
+        assert_eq!(db.activate_variant(chat.id, a2).expect("act2"), Some(a1));
+        let msgs = db.list_messages(chat.id).expect("list3");
+        assert_eq!(msgs[1].content, "v2");
+        // A lone reply is not part of a set: activate is a no-op (None).
+        db.add_message(chat.id, "user", "q2", None, None)
+            .expect("u2");
+        let a4 = db
+            .add_message(chat.id, "assistant", "v4", None, None)
+            .expect("a4");
+        assert_eq!(db.activate_variant(chat.id, a4).expect("act lone"), None);
+    }
+
+    #[test]
+    fn edit_truncation_removes_variant_rows() {
+        let db = temp_db("variants_edit");
+        let chat = db.create_chat("m", None).expect("create");
+        let u1 = db
+            .add_message(chat.id, "user", "q1", None, None)
+            .expect("u1");
+        let a1 = db
+            .add_message(chat.id, "assistant", "v1", None, None)
+            .expect("a1");
+        let a2 = db
+            .add_message_variant(chat.id, "assistant", "v2", None, None, a1)
+            .expect("a2");
+        let _ = a2;
+        db.add_message(chat.id, "user", "q2", None, None)
+            .expect("u2");
+        db.add_message(chat.id, "assistant", "later", None, None)
+            .expect("a3");
+        // Editing the user message deletes everything after it — both the
+        // variant rows and the later turns.
+        let msgs = db.edit_user_message(chat.id, u1, "q1 edited").expect("edit");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "q1 edited");
+        let count: i64 = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count, 1, "inactive variants are removed too");
+    }
+
+    #[test]
+    fn migration_adds_variant_columns_to_old_dbs() {
+        let n = {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "llmwebui-test-variants-mig-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // An old database written before variant_of / is_active existed.
+        {
+            let conn = Connection::open(dir.join("app.db")).expect("open old db");
+            conn.execute_batch(
+                "CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT 'Untitled', model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, meta TEXT, created_at INTEGER NOT NULL);",
+            ).expect("old schema");
+        }
+        let db = Db::open(&dir.join("app.db")).expect("open via Db");
+        let chat = db.create_chat("m", None).expect("create");
+        db.add_message(chat.id, "user", "q", None, None).expect("u");
+        let a1 = db
+            .add_message(chat.id, "assistant", "v1", None, None)
+            .expect("a1");
+        // is_active defaults to 1 on migrated rows: the reply still shows.
+        assert_eq!(db.list_messages(chat.id).expect("list").len(), 2);
+        assert_eq!(db.deactivate_last_reply(chat.id).expect("deact"), Some(a1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

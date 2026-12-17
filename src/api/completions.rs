@@ -81,6 +81,8 @@ struct StopGuard {
     db: Db,
     chat_id: i64,
     partial: Arc<Mutex<Partial>>,
+    /// Variant root for regenerate streams (see Relay.variant_of).
+    variant_of: Option<i64>,
 }
 
 impl Drop for StopGuard {
@@ -99,12 +101,13 @@ impl Drop for StopGuard {
         } else {
             Some(reasoning)
         };
-        if let Err(e) = self.db.add_message(
+        if let Err(e) = persist_assistant(
+            &self.db,
             self.chat_id,
-            "assistant",
             &content,
             reasoning.as_deref(),
-            Some("Stopped"),
+            "Stopped",
+            self.variant_of,
         ) {
             tracing::warn!("failed to persist stopped partial: {e}");
         }
@@ -146,6 +149,9 @@ struct Relay {
     /// Settings toggle snapshotted at stream start: when true, finalize()
     /// spawns the background memory extractor for this turn.
     memory_auto_extract: bool,
+    /// Variant root for regenerate streams: the new assistant row is stored
+    /// as an alternative version of this row's id. None = normal turn.
+    variant_of: Option<i64>,
     /// Upstream history, grown with assistant tool_calls + tool results.
     messages: Vec<Value>,
     tool_calls: Vec<ToolCallAcc>,
@@ -416,12 +422,13 @@ impl Relay {
                     self.tokens as f64
                 };
                 let meta = format!("~{tokps:.1} tok/s · {secs:.1}s");
-                if let Err(e) = self.db.add_message(
+                if let Err(e) = persist_assistant(
+                    &self.db,
                     self.chat_id,
-                    "assistant",
                     &content,
                     reasoning.as_deref(),
-                    Some(&meta),
+                    &meta,
+                    self.variant_of,
                 ) {
                     tracing::warn!("failed to persist assistant message: {e}");
                 }
@@ -458,12 +465,13 @@ impl Relay {
                 } else {
                     Some(reasoning)
                 };
-                if let Err(e) = self.db.add_message(
+                if let Err(e) = persist_assistant(
+                    &self.db,
                     self.chat_id,
-                    "assistant",
                     &content,
                     reasoning.as_deref(),
-                    Some("Interrupted"),
+                    "Interrupted",
+                    self.variant_of,
                 ) {
                     tracing::warn!("failed to persist interrupted partial: {e}");
                 }
@@ -481,6 +489,24 @@ impl Relay {
         }
         p.finished = true;
         Some((p.content.clone(), p.reasoning.clone()))
+    }
+}
+
+/// Persist an assistant row: as a variant of an existing set when the
+/// stream was a regenerate, otherwise as a normal row.
+fn persist_assistant(
+    db: &Db,
+    chat_id: i64,
+    content: &str,
+    reasoning: Option<&str>,
+    meta: &str,
+    variant_of: Option<i64>,
+) -> rusqlite::Result<i64> {
+    match variant_of {
+        Some(root) => {
+            db.add_message_variant(chat_id, "assistant", content, reasoning, Some(meta), root)
+        }
+        None => db.add_message(chat_id, "assistant", content, reasoning, Some(meta)),
     }
 }
 
@@ -574,10 +600,14 @@ pub async fn completions(
     }
 
     // --- Persist this turn's user side. ---
+    // Variant root for a regenerate stream: the id the new assistant row
+    // carries as an alternative to the reply it replaces (None for normal
+    // turns, and for a regenerate with no reply to version).
+    let variant_of;
     if regenerate {
-        // Drop everything after the last user message; that message stays
-        // and generation restarts from it.
-        state.db.truncate_after_last_user(id)?;
+        // The current reply stays on disk as a version; generation restarts
+        // from the last user message.
+        variant_of = state.db.deactivate_last_reply(id)?;
     } else {
         let user_msg = state.db.add_message(id, "user", &body.text, None, None)?;
         if !attach_rows.is_empty() {
@@ -603,6 +633,7 @@ pub async fn completions(
             };
             state.db.rename_chat(id, &title)?;
         }
+        variant_of = None;
     }
     state.db.touch_chat(id)?;
 
@@ -786,6 +817,7 @@ pub async fn completions(
         searxng_url,
         tools_enabled,
         memory_auto_extract,
+        variant_of,
         messages,
         tool_calls: Vec::new(),
         rounds: 0,
@@ -794,6 +826,7 @@ pub async fn completions(
             db: state.db.clone(),
             chat_id: id,
             partial,
+            variant_of,
         },
     };
     let stream = unfold(relay, |mut r| async move {

@@ -5,7 +5,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::header,
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 
@@ -79,6 +79,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/chats/{id}/messages/{mid}/edit",
             post(chats::edit_message),
+        )
+        .route(
+            "/api/chats/{id}/messages/{mid}/activate",
+            patch(chats::activate_message),
         )
         .route("/api/uploads", post(uploads::upload))
         .route("/attachments/{id}", get(uploads::get_attachment))

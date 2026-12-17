@@ -2577,3 +2577,236 @@ async fn edit_truncation_removes_attachment_files() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- regenerate versioning ---------------------------------------------------
+
+#[tokio::test]
+async fn regenerate_keeps_old_reply_as_version() {
+    let dir = temp_dir("regen-variants");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"first reply\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"second reply\"}}]}".into()],
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Turn 1 answers "first reply"; regenerate answers "second reply".
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen");
+    let _ = resp.text().await.expect("body");
+
+    // The chat shows only the active reply, with the version set attached.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let msgs = detail["messages"].as_array().unwrap().clone();
+    assert_eq!(msgs.len(), 2, "user + the active reply only");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(msgs[1]["content"], "second reply");
+    let variants = msgs[1]["variants"].as_array().expect("variants list");
+    assert_eq!(variants.len(), 2);
+    // Oldest first, including the active row itself.
+    assert_eq!(variants[0]["content"], "first reply");
+    assert_eq!(variants[1]["content"], "second reply");
+    assert_eq!(
+        variants[1]["id"].as_i64().unwrap(),
+        msgs[1]["id"].as_i64().unwrap()
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn activate_switches_context_sent_upstream() {
+    let dir = temp_dir("regen-activate");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"version A\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"version B\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"next answer\"}}]}".into()],
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Turn 1 → A; regenerate → B (A stays as an inactive version).
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen");
+    let _ = resp.text().await.expect("body");
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let msgs = detail["messages"].as_array().unwrap().clone();
+    let a_id = msgs[1]["variants"][0]["id"].as_i64().unwrap();
+
+    // Switch back to A.
+    let status = client
+        .patch(format!("{app_url}/api/chats/{id}/messages/{a_id}/activate"))
+        .send()
+        .await
+        .expect("activate")
+        .status();
+    assert_eq!(status.as_u16(), 204);
+
+    // The next turn must send A — not B — as the assistant context.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "follow up" }))
+        .send()
+        .await
+        .expect("send2");
+    let _ = resp.text().await.expect("body2");
+    let bodies: Vec<String> = cap.lock().unwrap().clone();
+    let last: Value =
+        serde_json::from_str(bodies.last().expect("captured body")).expect("body json");
+    let assistant_texts: Vec<String> = last["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(assistant_texts, vec!["version A".to_string()]);
+
+    // A lone reply (the follow-up's answer) is not part of a set: 400.
+    let detail2: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get2")
+        .json()
+        .await
+        .expect("json2");
+    let msgs2 = detail2["messages"].as_array().unwrap().clone();
+    let last_id = msgs2.last().unwrap()["id"].as_i64().unwrap();
+    let status = client
+        .patch(format!(
+            "{app_url}/api/chats/{id}/messages/{last_id}/activate"
+        ))
+        .send()
+        .await
+        .expect("activate lone")
+        .status();
+    assert_eq!(status.as_u16(), 400);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn edit_truncation_removes_variants() {
+    let dir = temp_dir("regen-edit-trunc");
+    let mut cfg = temp_config(&dir);
+    let (mock_url, _cap) = spawn_mock_upstream(MockMode::Sequence(vec![
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"v1\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"v2\"}}]}".into()],
+        vec!["data: {\"choices\":[{\"delta\":{\"content\":\"v3\"}}]}".into()],
+    ]))
+    .await;
+    cfg.base_url = mock_url;
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+    let id = create_chat(&client, &app_url, "m").await;
+
+    // Turn 1 → v1; regenerate → v2 (a variant set of two).
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello" }))
+        .send()
+        .await
+        .expect("send");
+    let _ = resp.text().await.expect("body");
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen");
+    let _ = resp.text().await.expect("body");
+
+    // Editing the user message truncates past the whole variant set.
+    let detail: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let u1 = detail["messages"][0]["id"].as_i64().unwrap();
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/messages/{u1}/edit"))
+        .json(&json!({ "content": "hello edited" }))
+        .send()
+        .await
+        .expect("edit");
+    assert_eq!(resp.status().as_u16(), 200);
+    let list: Value = resp.json().await.expect("list");
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // A regenerate afterwards starts a fresh set — no variants carried over.
+    let resp = client
+        .post(format!("{app_url}/api/chats/{id}/completions"))
+        .json(&json!({ "text": "hello edited", "regenerate": true }))
+        .send()
+        .await
+        .expect("regen2");
+    let _ = resp.text().await.expect("body2");
+    let detail2: Value = client
+        .get(format!("{app_url}/api/chats/{id}"))
+        .send()
+        .await
+        .expect("get2")
+        .json()
+        .await
+        .expect("json2");
+    let msgs = detail2["messages"].as_array().unwrap().clone();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[1]["content"], "v3");
+    assert!(
+        msgs[1].get("variants").is_none(),
+        "the old variant set is gone, the new reply is a lone row"
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

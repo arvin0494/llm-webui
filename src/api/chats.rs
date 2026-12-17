@@ -132,6 +132,35 @@ pub async fn edit_message(
     Ok(Json(messages))
 }
 
+/// PATCH /api/chats/{id}/messages/{mid}/activate — make one variant of an
+/// assistant reply the active one; its siblings go inactive and later
+/// turns see the chosen version as context. 400 when the row is not part
+/// of a variant set.
+pub async fn activate_message(
+    State(state): State<AppState>,
+    Path((id, mid)): Path<(i64, i64)>,
+) -> Result<StatusCode, AppError> {
+    if state.db.get_chat(id)?.is_none() {
+        return Err(AppError::NotFound(format!("chat {id} not found")));
+    }
+    let exists = state
+        .db
+        .get_message(mid)?
+        .filter(|m| m.chat_id == id)
+        .is_some();
+    if !exists {
+        return Err(AppError::NotFound(format!(
+            "message {mid} not found in chat {id}"
+        )));
+    }
+    match state.db.activate_variant(id, mid)? {
+        Some(_) => Ok(StatusCode::NO_CONTENT),
+        None => Err(AppError::BadRequest(
+            "message is not part of a variant set".into(),
+        )),
+    }
+}
+
 pub async fn delete_chat(
     State(state): State<AppState>,
     Path(id): Path<i64>,

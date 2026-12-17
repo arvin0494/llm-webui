@@ -47,6 +47,7 @@ const I = {
   check: S('<path d="m5 13 4 4L19 7"/>', 2),
   regen: S('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>', 1.7),
   chevR: S('<path d="m9 6 6 6-6 6"/>', 2),
+  chevL: S('<path d="m15 6-6 6 6 6"/>', 2),
   chevD: S('<path d="m6 9 6 6 6-6"/>', 2),
   prompt: S('<path d="M4 5h16v10H9l-5 4Z"/>', 1.7)
 };
@@ -629,6 +630,7 @@ function renderMessages(msgs) {
       row.querySelector('.msgBody').prepend(th);
     }
     if (m.meta) row.querySelector('.meta').textContent = m.meta;
+    if (m.role === 'assistant' && m.variants && m.variants.length > 1) addVariantSwitcher(row, m.variants);
   }
   const lastA = [...box.querySelectorAll('.msgRow.assistant')].pop();
   if (lastA && !aborter) addRegen(lastA);
@@ -700,7 +702,14 @@ async function syncMessageIds() {
     const detail = await api('GET', '/api/chats/' + currentId);
     currentChat = detail;
     const rows = [...$('msgs').children];
-    detail.messages.forEach((m, i) => { if (rows[i]) rows[i].dataset.mid = m.id; });
+    detail.messages.forEach((m, i) => {
+      const r = rows[i];
+      if (!r) return;
+      r.dataset.mid = m.id;
+      // A regenerated reply comes back with its version set: give the row
+      // its switcher now, without a re-render.
+      if (m.role === 'assistant' && m.variants && m.variants.length > 1) addVariantSwitcher(r, m.variants);
+    });
   } catch { /* reconciliation is best effort; the next turn retries */ }
 }
 
@@ -756,6 +765,66 @@ async function editMessage(row) {
   };
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+// --- regenerate versions ------------------------------------------------------
+// An assistant reply that was regenerated keeps its earlier versions on the
+// server; the switcher under the row flips between them and activates the
+// chosen one, so later turns see it as the reply in context.
+function addVariantSwitcher(row, variants) {
+  if (row.querySelector('.variantSw')) return;
+  const sw = document.createElement('span'); sw.className = 'variantSw';
+  const prev = document.createElement('button'); prev.className = 'iconBtn vBtn'; prev.title = 'Previous version'; prev.innerHTML = I.chevL;
+  const next = document.createElement('button'); next.className = 'iconBtn vBtn'; next.title = 'Next version'; next.innerHTML = I.chevR;
+  const lbl = document.createElement('span'); lbl.className = 'vLbl';
+  sw.append(prev, lbl, next);
+  row.querySelector('.actions').insertBefore(sw, row.querySelector('.meta'));
+  const idx = () => {
+    const i = variants.findIndex(v => String(v.id) === String(row.dataset.mid));
+    return i < 0 ? variants.length - 1 : i;
+  };
+  const paint = () => {
+    const i = idx();
+    lbl.textContent = (i + 1) + '/' + variants.length;
+    prev.disabled = i <= 0;
+    next.disabled = i >= variants.length - 1;
+  };
+  const go = async d => {
+    const i = idx();
+    const v = variants[i + d];
+    if (!v || aborter) return;
+    row.dataset.mid = v.id;
+    renderVariant(row, v);
+    paint();
+    // Keep the in-memory chat in step so export and later pushes match.
+    if (currentChat) {
+      const mi = [...$('msgs').children].indexOf(row);
+      const entry = currentChat.messages[mi];
+      if (entry) Object.assign(entry, { content: v.content, reasoning: v.reasoning || null, meta: v.meta || null });
+    }
+    try {
+      await api('PATCH', '/api/chats/' + currentId + '/messages/' + v.id + '/activate');
+    } catch (e) { alert('Could not switch version: ' + e.message); }
+  };
+  prev.onclick = () => go(-1);
+  next.onclick = () => go(1);
+  paint();
+}
+
+// Re-render one assistant row for a selected version: content, reasoning
+// block (resting state per the appearance setting) and meta.
+function renderVariant(row, v) {
+  row._raw = v.content;
+  const body = row.querySelector('.msgBody');
+  body.innerHTML = mdToHtml(v.content);
+  if (v.reasoning) {
+    const th = document.createElement('details'); th.className = 'think';
+    th.open = !appearance.collapseThinkingV2;
+    th.innerHTML = '<summary>' + I.chevR + ' Reasoning</summary><div class="t"></div>';
+    th.querySelector('.t').textContent = v.reasoning;
+    body.prepend(th);
+  }
+  row.querySelector('.meta').textContent = v.meta || '';
 }
 
 // --- export / delete-all ------------------------------------------------------
