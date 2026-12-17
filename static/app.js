@@ -465,10 +465,30 @@ function renderMessages(msgs) {
   refreshWelcome();
 }
 function refreshWelcome() { $('welcome').hidden = $('msgs').children.length > 0; }
+// Follow-the-bottom with a reader override: while generating, the view sticks
+// to the newest text only while the reader stays at the bottom. Any upward
+// scroll releases the grip immediately, so streamed text can be read in peace;
+// scrolling back down re-arms it, and every new generation starts armed (see
+// setStreaming). An upward move caused by the container shrinking under a
+// clamped scrollTop (regenerate, chat switch) is not reader intent, so the
+// release is guarded by a height check.
+const REARM_SLACK = 40;
+let followsBottom = true;
+let lastTop = 0, lastHeight = 0;
+
 function autoScroll() {
   const s = $('scroll');
+  if (!followsBottom) return;
   if (s.scrollHeight - s.scrollTop - s.clientHeight < 140) s.scrollTop = s.scrollHeight;
 }
+
+$('scroll').addEventListener('scroll', () => {
+  const s = $('scroll');
+  const top = s.scrollTop, height = s.scrollHeight;
+  if (top < lastTop - 1 && height >= lastHeight) followsBottom = false; // reader moved up
+  else if (height - top - s.clientHeight < REARM_SLACK) followsBottom = true; // back at the bottom
+  lastTop = top; lastHeight = height;
+}, { passive: true });
 
 // Thinking block lifecycle: open while streaming; collapsed ("Reasoning") or
 // removed once the answer is final — matching how a saved message re-renders.
@@ -566,6 +586,14 @@ function setStreaming(on) {
   // Re-enable on the way down — the prototype left `disabled` stuck true
   // after the first stream, silently killing the send button.
   $('send').disabled = on;
+  // A fresh generation follows the bottom again — and jumps there right
+  // away, so a reader who had scrolled up still sees the new exchange start.
+  if (on) {
+    followsBottom = true;
+    const s = $('scroll');
+    s.scrollTop = s.scrollHeight;
+    lastTop = s.scrollTop; lastHeight = s.scrollHeight;
+  }
 }
 
 async function send() {
