@@ -5,6 +5,11 @@
 [server]
 host = "0.0.0.0"   # 0.0.0.0 = reachable from the LAN; 127.0.0.1 = this PC only
 port = 7777
+# Optional shared token for LAN access. When set, every page and API call
+# except the /login page must present it (bearer header or the login form's
+# cookie). Empty (default) leaves the app open. Env: LLMWEBUI_AUTH_TOKEN —
+# an env-supplied token is never written back to this file.
+# auth_token = ""
 
 [llm]
 # OpenAI-compatible base URL, including the /v1 prefix. When llm-webui runs

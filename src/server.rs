@@ -10,6 +10,7 @@ use axum::{
 };
 
 use crate::api::{backup, chats, completions, memories, settings, status, tools, uploads};
+use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
 
@@ -66,6 +67,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/vendor/marked.min.js", get(marked_js))
         .route("/vendor/purify.min.js", get(purify_js))
         .route("/vendor/highlight.min.js", get(highlight_js))
+        // The login page/endpoint stay reachable even when a token is set;
+        // the auth middleware exempts the /login path itself.
+        .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
@@ -101,6 +105,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memories/compact", post(memories::compact_memories))
         .route("/api/status", get(status::status))
         .route("/api/image", get(tools::image_proxy))
+        // Auth gate (no-op while [server] auth_token is empty). Layered
+        // before the body limit so a denial never depends on body size.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ))
         // Uploads are bounded by the configured cap; 0 rejects every upload
         // (test knob). Read once at router build, lock dropped immediately.
         .layer(DefaultBodyLimit::max({

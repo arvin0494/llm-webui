@@ -3498,3 +3498,261 @@ async fn import_rejects_foreign_and_malformed_files() {
     handle.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- Phase 7: optional shared-token auth ([server] auth_token) ------------
+
+#[tokio::test]
+async fn auth_off_everything_is_open() {
+    let dir = temp_dir("auth-off");
+    let cfg = temp_config(&dir); // auth_token defaults to "" — auth off.
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Every route answers without credentials.
+    assert_eq!(
+        client
+            .get(format!("{app_url}/api/settings"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{app_url}/"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    // /login just bounces home; a direct POST is refused (nothing to log into).
+    // Redirects must not be followed here: the 302 itself is the assertion.
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = no_redirect
+        .get(format!("{app_url}/login"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers().get("location").unwrap(), "/");
+    let r = client
+        .post(format!("{app_url}/login"))
+        .json(&json!({ "token": "anything" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn auth_on_gates_routes_and_login_opens_them() {
+    let dir = temp_dir("auth-on");
+    let mut cfg = temp_config(&dir);
+    cfg.auth_token = "s3cret-token".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // Without credentials: API paths get the JSON denial...
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let j: Value = r.json().await.unwrap();
+    assert_eq!(j["error"], "authentication required");
+    // ...page/asset requests get the small HTML hint with a login link.
+    let r = client.get(format!("{app_url}/")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    assert!(r.text().await.unwrap().contains("/login"));
+    assert_eq!(
+        client
+            .get(format!("{app_url}/app.js"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    // The login page itself stays reachable without credentials.
+    let r = client.get(format!("{app_url}/login")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("Access token"));
+
+    // Bearer: wrong token stays gated, right token gets through.
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("wrong-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("s3cret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Login: wrong token is rejected, right token sets the HttpOnly cookie.
+    let r = client
+        .post(format!("{app_url}/login"))
+        .json(&json!({ "token": "nope" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = client
+        .post(format!("{app_url}/login"))
+        .json(&json!({ "token": "s3cret-token" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let cookie = r
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(cookie.contains("llmwebui_auth="));
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Lax"));
+    // The cookie value is base64url of the token, never the raw token.
+    assert!(!cookie.contains("s3cret-token"));
+    let value = cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string();
+
+    // The cookie opens gated routes — pages and API alike.
+    for path in ["/", "/api/settings", "/app.js"] {
+        let r = client
+            .get(format!("{app_url}{path}"))
+            .header("cookie", format!("llmwebui_auth={value}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{path} with cookie");
+    }
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn auth_token_is_never_exposed_by_the_settings_api() {
+    let dir = temp_dir("auth-leak");
+    let mut cfg = temp_config(&dir);
+    cfg.auth_token = "tok-never-leak-9999".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("tok-never-leak-9999")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let text = r.text().await.unwrap();
+    assert!(
+        !text.contains("tok-never-leak-9999"),
+        "settings GET leaked the token: {text}"
+    );
+    let j: Value = serde_json::from_str(&text).unwrap();
+    // Same write-only shape as the API key: a bool plus a masked hint.
+    assert_eq!(j["auth_token_set"], true);
+    assert!(j["auth_token_masked"].as_str().unwrap().starts_with('•'));
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn auth_token_can_be_changed_and_cleared_over_the_api() {
+    let dir = temp_dir("auth-change");
+    let mut cfg = temp_config(&dir);
+    cfg.auth_token = "old-token".into();
+    let (app_url, handle) = spawn_app(cfg).await;
+    let client = reqwest::Client::new();
+
+    // A PUT carrying the old token (bearer) sets a new one...
+    let r = client
+        .put(format!("{app_url}/api/settings"))
+        .bearer_auth("old-token")
+        .json(&json!({ "auth_token": "new-token" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    // ...the new one gates immediately, the old one no longer does.
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("old-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("new-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // An empty value keeps the current token (api_key rule).
+    let r = client
+        .put(format!("{app_url}/api/settings"))
+        .bearer_auth("new-token")
+        .json(&json!({ "auth_token": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let r = client
+        .get(format!("{app_url}/api/settings"))
+        .bearer_auth("new-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Clearing reopens everything.
+    let r = client
+        .put(format!("{app_url}/api/settings"))
+        .bearer_auth("new-token")
+        .json(&json!({ "auth_token_clear": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        client
+            .get(format!("{app_url}/api/settings"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

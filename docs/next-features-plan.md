@@ -1,6 +1,8 @@
 # Next features plan
 
-Status: Phases 1, 2, 3, 4, 5, and 6 done. Phase 6 landed 2026-12-17 as one
+Status: all phases (1–7) done. Phase 7 landed 2026-12-17 as one commit
+(`feat: optional shared-token auth for LAN exposure`). Phase 6 landed
+2026-12-17 as one
 commit (`feat: context meter (estimated tokens vs configured limit)`).
 Phase 4 landed 2026-12-17 as one
 commit (`feat: pin/archive chats, export/import history as JSON`). Phase 3
@@ -16,7 +18,7 @@ Also done outside this plan 2026-12-17: appearance settings (`24c46924`,
 fonts `a0ac58a8`), memory + auto-extract (`617ee1b0`, `867405e2`),
 collapsible Settings + memory compaction (`4d0de33f`), scroll auto-follow
 release (`46d64a77`), thinking-collapse toggle (`92e5d0c0`), new-chat
-draft (`6ca2be70`). Remaining: Phase 7. Build one phase at a
+draft (`6ca2be70`). Nothing remains in this plan. Build one phase at a
 time, in order;
 each phase is one commit and must leave `cargo test` green. English comments
 only. No CDN, no frontend build step, no new crate unless a phase says so.

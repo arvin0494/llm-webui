@@ -32,9 +32,16 @@ pub struct AppConfig {
     pub max_upload_mb: u64,
     pub host: String,
     pub port: u16,
+    /// Optional shared token for LAN access. When set, every route except
+    /// the login page requires it (bearer header or login cookie); empty
+    /// leaves the app open. Env: LLMWEBUI_AUTH_TOKEN.
+    pub auth_token: String,
     /// True when the effective api_key came from LLMWEBUI_API_KEY. Such a
     /// secret must never be written back to config.toml by save_llm().
     pub api_key_from_env: bool,
+    /// True when the effective auth_token came from LLMWEBUI_AUTH_TOKEN.
+    /// Same rule: never written back to config.toml by save_llm().
+    pub auth_token_from_env: bool,
 }
 
 impl Default for AppConfig {
@@ -57,7 +64,9 @@ impl Default for AppConfig {
             max_upload_mb: 64,
             host: "0.0.0.0".to_string(),
             port: 7777,
+            auth_token: String::new(),
             api_key_from_env: false,
+            auth_token_from_env: false,
         }
     }
 }
@@ -92,6 +101,7 @@ struct SearchSec {
 struct ServerSec {
     host: Option<String>,
     port: Option<u16>,
+    auth_token: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -129,6 +139,7 @@ struct OutSearch {
 struct OutServer {
     host: String,
     port: u16,
+    auth_token: String,
 }
 
 #[derive(Serialize)]
@@ -221,6 +232,9 @@ impl AppConfig {
                         if let Some(p) = file.server.port {
                             cfg.port = p;
                         }
+                        if let Some(t) = file.server.auth_token {
+                            cfg.auth_token = t;
+                        }
                         if let Some(u) = file.llm.base_url {
                             cfg.base_url = u;
                         }
@@ -275,6 +289,15 @@ impl AppConfig {
             }
             _ => {}
         }
+        // Same rule for the LAN access token: an env-supplied value is
+        // flagged so save_llm() never persists it back to disk.
+        match std::env::var("LLMWEBUI_AUTH_TOKEN") {
+            Ok(t) if !t.is_empty() => {
+                cfg.auth_token = t;
+                cfg.auth_token_from_env = true;
+            }
+            _ => {}
+        }
         cfg.model = env_str("LLMWEBUI_MODEL", cfg.model);
         cfg.temperature = env_f64("LLMWEBUI_TEMPERATURE", cfg.temperature);
         cfg.top_p = env_f64("LLMWEBUI_TOP_P", cfg.top_p);
@@ -300,19 +323,26 @@ impl AppConfig {
 
     /// Write [server] + [llm] to config_path (settings save, task 6).
     ///
-    /// Exception: when the effective api_key came from the environment, the
-    /// key already in the file is written instead (empty if there is none) —
-    /// an env-supplied secret must never land on disk through a settings save.
+    /// Exception: when the effective api_key or auth_token came from the
+    /// environment, the value already in the file is written instead (empty
+    /// if there is none) — an env-supplied secret must never land on disk
+    /// through a settings save.
     pub fn save_llm(&self) -> std::io::Result<()> {
         let api_key = if self.api_key_from_env {
             existing_file_api_key(&self.config_path).unwrap_or_default()
         } else {
             self.api_key.clone()
         };
+        let auth_token = if self.auth_token_from_env {
+            existing_file_auth_token(&self.config_path).unwrap_or_default()
+        } else {
+            self.auth_token.clone()
+        };
         let out = OutConfig {
             server: OutServer {
                 host: self.host.clone(),
                 port: self.port,
+                auth_token,
             },
             llm: OutLlm {
                 base_url: self.base_url.clone(),
@@ -345,6 +375,14 @@ fn existing_file_api_key(path: &Path) -> Option<String> {
     file.llm.api_key
 }
 
+/// Read the auth_token currently stored in the file, if any (used by save_llm
+/// when the live token came from the environment).
+fn existing_file_auth_token(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let file: FileConfig = toml::from_str(&text).ok()?;
+    file.server.auth_token
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,7 +397,9 @@ mod tests {
         assert_eq!(cfg.host, "0.0.0.0");
         assert_eq!(cfg.port, 7777);
         assert_eq!(cfg.context_limit, 200_000);
+        assert_eq!(cfg.auth_token, "");
         assert!(!cfg.api_key_from_env);
+        assert!(!cfg.auth_token_from_env);
         assert!(!cfg.memory_auto_extract);
     }
 
@@ -378,6 +418,7 @@ mod tests {
         cfg.memory_auto_extract = true;
         // A settings save must not drop a hand-set context_limit from the file.
         cfg.context_limit = 123_456;
+        cfg.auth_token = "tok-test".into();
         cfg.save_llm().expect("save");
 
         // Reload the written file through the same parser the app uses.
@@ -391,6 +432,7 @@ mod tests {
         assert_eq!(file.memory.auto_extract, Some(true));
         assert_eq!(file.llm.context_limit, Some(123_456));
         assert_eq!(file.server.port, Some(7777));
+        assert_eq!(file.server.auth_token.as_deref(), Some("tok-test"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -414,6 +456,32 @@ mod tests {
         let file: FileConfig = toml::from_str(&text).expect("parse");
         // No key in the file before, none written after (empty at most).
         assert_eq!(file.llm.api_key.unwrap_or_default(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_token_is_never_written_back() {
+        let dir = std::env::temp_dir().join(format!("llmwebui-cfg-envtok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut cfg = AppConfig::default();
+        cfg.config_path = dir.join("config.toml");
+        // The file starts with its own token...
+        cfg.auth_token = "tok-in-file".into();
+        cfg.save_llm().expect("first save");
+        // ...then env supplies a different one (as load() would flag it).
+        cfg.auth_token = "tok-from-env".into();
+        cfg.auth_token_from_env = true;
+        cfg.save_llm().expect("second save");
+
+        let text = std::fs::read_to_string(&cfg.config_path).expect("read");
+        assert!(
+            !text.contains("tok-from-env"),
+            "env secret leaked into the file: {text}"
+        );
+        let file: FileConfig = toml::from_str(&text).expect("parse");
+        // The file's original token survives instead.
+        assert_eq!(file.server.auth_token.as_deref(), Some("tok-in-file"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -27,6 +27,9 @@ binary.
   placeholders), Range-capable attachment serving for video seeking
 - Context meter under the composer: rough token estimate against the
   configured context window (`context_limit`; 0 hides it, orange past 80%)
+- Optional shared-token auth for LAN exposure: set `[server] auth_token`
+  and every page/API call but a minimal login page demands it (bearer
+  header or the login form's HttpOnly cookie)
 - Optional web search via SearXNG (below), memory (below)
 - Appearance settings per browser: chat width, font (sans/serif/mono/
   Claude-like serif/Fira Code), size, weight, UI scale, and the default
@@ -162,6 +165,7 @@ Environment overrides:
 | `LLMWEBUI_MAX_UPLOAD_MB` | upload cap | default 64; `0` rejects all uploads |
 | `LLMWEBUI_HOST` | `[server] host` | |
 | `LLMWEBUI_PORT` | `[server] port` | |
+| `LLMWEBUI_AUTH_TOKEN` | `[server] auth_token` | shared LAN token; never written back to `config.toml` |
 
 ## Web search
 
@@ -210,6 +214,27 @@ Images and videos attached in the composer are uploaded to
 attachment, named after its id). They are served back to the browser from
 `/attachments/{id}` and sent to the model server as inline data URLs for the
 latest message only. Deleting a chat deletes its stored files.
+
+## LAN access
+
+By default the app is open to anyone who can reach the port — fine on a
+personal machine, worth locking down when other people share the network.
+Setting a shared token gates everything:
+
+```toml
+[server]
+auth_token = "some-long-random-string"   # e.g. openssl rand -hex 24
+```
+
+(or `LLMWEBUI_AUTH_TOKEN` in the environment). Every page and API call
+except `/login` then answers 401 until the browser presents the token:
+the login form sets an HttpOnly cookie (30 days), and API/script clients
+can send `Authorization: Bearer <token>` instead. The token can also be
+set or changed in Settings → Access; the settings API never returns it
+(write-only, like the API key) and an env-supplied token is never written
+back to `config.toml`. Clearing it (settings API `auth_token_clear`, or
+removing it from the config file) reopens the app. This is one shared
+password for casual LAN use — no per-user accounts, no rate limiting.
 
 ## Compatibility notes
 

@@ -99,6 +99,11 @@
       <div class="field row"><button id="checkSrv" class="ghostBtn">Check server</button><span id="srvStatus"></span></div>
     </details>
     <details class="setSec">
+      <summary>Access</summary>
+      <div class="field"><label for="sAuthToken">LAN access token</label><input type="password" id="sAuthToken" placeholder="(none)" autocomplete="new-password"></div>
+      <p class="note">When set, everyone on the network must enter this shared token to use the app (login page). Leave blank to keep the current token; clearing takes the API (<code>auth_token_clear</code>) or the config file.</p>
+    </details>
+    <details class="setSec">
       <summary>Generation</summary>
       <div class="field"><label for="sTemp">Temperature</label><input type="range" id="sTemp" min="0" max="1.5" step="0.05"><input type="text" class="num" id="sTempNum"></div>
       <div class="field"><label for="sTopP">Top-p</label><input type="text" class="num" id="sTopP"></div>

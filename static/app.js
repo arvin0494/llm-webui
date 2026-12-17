@@ -19,6 +19,12 @@ async function api(method, path, body) {
     }
   }
   const res = await fetch(path, opt);
+  if (res.status === 401) {
+    // The auth gate ([server] auth_token) — nothing else in the app returns
+    // 401, so this always means "session gone": go to the login form.
+    location.href = '/login';
+    throw new Error('authentication required');
+  }
   if (!res.ok) {
     let msg = 'HTTP ' + res.status;
     try { const j = await res.json(); if (j && j.error) msg = j.error; } catch {}
@@ -186,6 +192,7 @@ async function loadSettings() {
   // so the masked value only ever shows as a placeholder hint.
   $('sApiKey').value = '';
   $('sApiKey').placeholder = s.api_key_set ? s.api_key_masked : '(none)';
+  $('sAuthToken').placeholder = s.auth_token_set ? s.auth_token_masked : '(none — open access)';
   $('sTemp').value = s.temperature;
   $('sTempNum').value = s.temperature;
   $('sTopP').value = s.top_p;
@@ -212,11 +219,18 @@ async function saveSettings() {
   };
   const key = $('sApiKey').value;
   if (key) body.api_key = key; // blank field keeps the stored key
+  const tok = $('sAuthToken').value;
+  if (tok) body.auth_token = tok; // blank field keeps the stored token
   try {
     await api('PUT', '/api/settings', body);
   } catch (e) {
     $('srvStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
     return;
+  }
+  // A freshly set token gates every route: log in with it right away so
+  // this browser keeps its session instead of bouncing to /login.
+  if (tok) {
+    try { await api('POST', '/login', { token: tok }); } catch { /* the 401 redirect covers a failure */ }
   }
   closeSettings();
   updateSearchToggle(body.searxng_url);
@@ -1170,6 +1184,10 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
       body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
       signal: aborter.signal,
     });
+    if (res.status === 401) {
+      location.href = '/login'; // auth gate: session gone
+      throw new Error('authentication required');
+    }
     if (!res.ok) {
       // Pre-stream rejection (e.g. unknown chat): JSON {error}, not SSE.
       let msg = 'HTTP ' + res.status;

@@ -1,6 +1,7 @@
-// Settings endpoints. The API key is write-only over HTTP: reads return a
-// bool plus a masked hint, never the secret. Writes validate first so a
-// rejected PUT leaves both the live config and config.toml untouched.
+// Settings endpoints. The API key and the LAN access token are write-only
+// over HTTP: reads return a bool plus a masked hint, never the secret.
+// Writes validate first so a rejected PUT leaves both the live config and
+// config.toml untouched.
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,10 @@ pub struct SettingsView {
     base_url: String,
     api_key_set: bool,
     api_key_masked: String,
+    /// LAN access token: same write-only treatment as the API key — a
+    /// boolean plus a masked hint, never the secret itself.
+    auth_token_set: bool,
+    auth_token_masked: String,
     model: String,
     temperature: f64,
     top_p: f64,
@@ -33,6 +38,8 @@ pub struct SettingsPut {
     base_url: Option<String>,
     api_key: Option<String>,
     api_key_clear: Option<bool>,
+    auth_token: Option<String>,
+    auth_token_clear: Option<bool>,
     model: Option<String>,
     temperature: Option<f64>,
     top_p: Option<f64>,
@@ -61,6 +68,8 @@ fn view(cfg: &AppConfig) -> SettingsView {
         base_url: cfg.base_url.clone(),
         api_key_set: !cfg.api_key.is_empty(),
         api_key_masked: mask_key(&cfg.api_key),
+        auth_token_set: !cfg.auth_token.is_empty(),
+        auth_token_masked: mask_key(&cfg.auth_token),
         model: cfg.model.clone(),
         temperature: cfg.temperature,
         top_p: cfg.top_p,
@@ -166,6 +175,17 @@ pub async fn put_settings(
         if !k.is_empty() {
             cfg.api_key = k;
             cfg.api_key_from_env = false;
+        }
+    }
+    // Token rules mirror the api_key ones exactly: clear wins over a
+    // provided value; a non-empty value replaces; absent or empty keeps.
+    if body.auth_token_clear.unwrap_or(false) {
+        cfg.auth_token.clear();
+        cfg.auth_token_from_env = false;
+    } else if let Some(t) = body.auth_token {
+        if !t.is_empty() {
+            cfg.auth_token = t;
+            cfg.auth_token_from_env = false;
         }
     }
 
