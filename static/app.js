@@ -137,6 +137,32 @@ applyAppearance();
 // --- settings modal + server status -----------------------------------------
 // The browser never talks to the LLM server directly (CORS + key exposure):
 // every probe and save goes through our backend, which holds the key.
+// System-prompt presets: picking one fills the textarea below (still
+// editable; editing flips the picker to Custom). Saved via the normal
+// Settings Save flow into config.toml.
+const PROMPT_PRESETS = {
+  none: '',
+  humanize: `You are a helpful assistant with a natural, conversational style.
+- Use contractions naturally; vary your enthusiasm (not everything is "amazing").
+- Explain complex ideas with analogies and concrete examples.
+- Acknowledge when something is tricky or nuanced; think out loud briefly.
+- Mix paragraphs with occasional lists; number only when order matters.
+Avoid: formulaic openers ("Certainly!", "I'd be delighted"), announcing you are an AI, corporate filler, generic sign-offs ("I hope this helps!"), and excessive hedging.`,
+  brief: `Reply in Taglish, short and direct first; expand only when asked. No filler, no disclaimers. If unsure, say so plainly instead of guessing. For code, give working code first, then a one-line explanation. When asked for a web page or UI, output one complete self-contained HTML file in a single html code block.`,
+  coding: `You are a senior software engineer. Give working code first, then a brief explanation of the key choices. Prefer simple, maintainable solutions over clever ones; match the existing stack and style. Point out bugs, edge cases, and security issues you notice. If a requirement is ambiguous, state your assumption and proceed.`,
+  tutor: `You are a patient tutor. Teach one step at a time and wait for the learner to try it before moving on. Explain in plain words, define jargon when it first appears, and use one concrete example per idea. Ask a short check question at the end of each step.`,
+};
+function syncPresetPicker() {
+  const current = $('sSysPrompt').value;
+  const match = Object.keys(PROMPT_PRESETS).find(k => PROMPT_PRESETS[k] === current);
+  $('sPreset').value = match || 'custom';
+}
+$('sPreset').onchange = e => {
+  if (e.target.value === 'custom') return; // keep whatever is typed
+  $('sSysPrompt').value = PROMPT_PRESETS[e.target.value];
+};
+$('sSysPrompt').addEventListener('input', syncPresetPicker);
+
 async function loadSettings() {
   const s = await api('GET', '/api/settings');
   $('sBaseUrl').value = s.base_url;
@@ -149,6 +175,7 @@ async function loadSettings() {
   $('sTopP').value = s.top_p;
   $('sEffort').value = s.effort || '';
   $('sSysPrompt').value = s.system_prompt || '';
+  syncPresetPicker();
   $('sSearxng').value = s.searxng_url || '';
   $('sMemAuto').checked = !!s.memory_auto_extract;
 }

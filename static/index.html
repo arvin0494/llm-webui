@@ -105,6 +105,16 @@
         </select>
       </div>
       <div class="field"><label for="sSearxng">SearXNG URL</label><input type="text" id="sSearxng" placeholder="(empty — web search off)"></div>
+      <div class="field"><label for="sPreset">Prompt preset</label>
+        <select id="sPreset">
+          <option value="none">None</option>
+          <option value="humanize">Humanize (natural, conversational)</option>
+          <option value="brief">Brief Taglish</option>
+          <option value="coding">Coding</option>
+          <option value="tutor">Tutor (one step at a time)</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
       <div class="field stack"><label for="sSysPrompt">System prompt</label>
         <textarea id="sSysPrompt" rows="3" placeholder="(none — a chat may override it)"></textarea>
       </div>
