@@ -108,7 +108,7 @@ const FONTS = {
   fira: '"Fira Code",ui-monospace,"Cascadia Code",Consolas,monospace',
 };
 const appearance = Object.assign(
-  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: false },
+  { width: '46rem', font: 'sans', size: 14.5, weight: 400, scale: 100, collapseThinking: true },
   JSON.parse(localStorage.getItem('llmwebui-appearance') || '{}')
 );
 function applyAppearance() {
@@ -134,7 +134,12 @@ $('aFont').onchange = e => { appearance.font = e.target.value; applyAppearance()
 $('aSize').oninput = e => { appearance.size = parseFloat(e.target.value); applyAppearance(); };
 $('aWeight').oninput = e => { appearance.weight = parseInt(e.target.value, 10); applyAppearance(); };
 $('aScale').oninput = e => { appearance.scale = parseInt(e.target.value, 10); applyAppearance(); };
-$('aThinkCollapse').onchange = e => { appearance.collapseThinking = e.target.checked; applyAppearance(); };
+$('aThinkCollapse').onchange = e => {
+  appearance.collapseThinking = e.target.checked;
+  applyAppearance();
+  // Apply to blocks already on screen too, not just the next render.
+  document.querySelectorAll('#msgs details.think').forEach(th => { th.open = !appearance.collapseThinking; });
+};
 applyAppearance();
 
 // --- settings modal + server status -----------------------------------------
