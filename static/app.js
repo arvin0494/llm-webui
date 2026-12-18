@@ -1505,7 +1505,10 @@ function firstArtifactBlock(text) {
     const kind = previewKind(lang);
     if (!kind) continue;
     if (kind === 'html') {
-      if (/<!doctype\s+html|<html[\s>]/i.test(code)) return { kind, code };
+      // Full doc, or a long html block (model often omits doctype, and a
+      // truncated generation leaves the fence unclosed — split still yields
+      // the partial block as the last part).
+      if (/<!doctype\s+html|<html[\s>]/i.test(code) || code.split('\n').length >= 20) return { kind, code };
       continue; // small html snippet: button only
     }
     if (code.split('\n').length >= AUTO_DOC_MIN_LINES) return { kind, code };
