@@ -65,7 +65,6 @@ const I = {
 };
 
 // static icons
-$('brandIcon').innerHTML = I.mountain;
 $('logoIcon').innerHTML = I.mountain;
 $('newChatIcon').innerHTML = I.plus;
 $('searchIcon').innerHTML = I.search;
