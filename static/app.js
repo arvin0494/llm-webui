@@ -420,6 +420,13 @@ async function loadMemories() {
   }
 }
 
+$('memSearch').addEventListener('input', e => {
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll('#memList .memRow').forEach(row => {
+    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+});
+
 async function addMemory() {
   const text = $('memInput').value.trim();
   if (!text) return;
