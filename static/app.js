@@ -165,7 +165,7 @@ function applyAppName() {
   document.title = name;
 }
 $('aAppName').value = appearance.appName || '';
-$('aAppName').onchange = e => {
+$('aAppName').oninput = e => {
   appearance.appName = e.target.value.trim();
   localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance));
   applyAppName();
