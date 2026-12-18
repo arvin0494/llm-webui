@@ -367,8 +367,19 @@ impl Relay {
             let detail = tools::detail(&call.name, &args);
             self.queue
                 .push_back(tool_event(&call.name, &detail, "running", &[]));
-            let output = tools::execute(&self.http, &self.searxng_url, &self.context7_key, &call.name, &args).await;
-            let status = if output.text.starts_with("error:") { "error" } else { "done" };
+            let output = tools::execute(
+                &self.http,
+                &self.searxng_url,
+                &self.context7_key,
+                &call.name,
+                &args,
+            )
+            .await;
+            let status = if output.text.starts_with("error:") {
+                "error"
+            } else {
+                "done"
+            };
             self.queue
                 .push_back(tool_event(&call.name, &detail, status, &output.images));
             let result = output.text;
@@ -612,7 +623,11 @@ pub async fn completions(
     let regenerate = body.regenerate.unwrap_or(false);
     let continue_generation = body.continue_generation;
     // Attachment-only turns are legal; a bare empty message is not.
-    if !regenerate && !continue_generation && body.text.trim().is_empty() && body.attachment_ids.is_empty() {
+    if !regenerate
+        && !continue_generation
+        && body.text.trim().is_empty()
+        && body.attachment_ids.is_empty()
+    {
         return Err(AppError::BadRequest("message text is empty".into()));
     }
 
@@ -677,7 +692,9 @@ pub async fn completions(
     };
     if continue_generation {
         if append_to.is_none() {
-            return Err(AppError::BadRequest("no assistant message to continue".into()));
+            return Err(AppError::BadRequest(
+                "no assistant message to continue".into(),
+            ));
         }
         variant_of = None;
     } else if regenerate {

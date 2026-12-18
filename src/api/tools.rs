@@ -124,8 +124,16 @@ pub async fn execute(
             web_search(http, searxng_url, query).await
         }
         "docs_search" => {
-            let library = args.get("library").and_then(Value::as_str).unwrap_or("").trim();
-            let topic = args.get("topic").and_then(Value::as_str).unwrap_or("").trim();
+            let library = args
+                .get("library")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let topic = args
+                .get("topic")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if library.is_empty() {
                 return ToolOutput::text_only("error: docs_search needs a library name".into());
             }
@@ -269,7 +277,6 @@ fn format_results(body: &Value) -> String {
     cap_chars(out.trim_end().to_string(), SEARCH_CAP)
 }
 
-
 /// Context7 docs lookup: resolve library name to an ID, then fetch
 /// snippets for the topic. Needs LLMWEBUI_CONTEXT7_KEY (free key from
 /// context7.com/dashboard); without it the tool reports the setup step.
@@ -289,7 +296,9 @@ async fn docs_search(http: &reqwest::Client, key: &str, library: &str, topic: &s
     let v: Value = match search {
         Ok(r) if r.status().is_success() => match r.json().await {
             Ok(v) => v,
-            Err(e) => return ToolOutput::text_only(format!("error: context7 reply unreadable: {e}")),
+            Err(e) => {
+                return ToolOutput::text_only(format!("error: context7 reply unreadable: {e}"))
+            }
         },
         Ok(r) => {
             return ToolOutput::text_only(format!(
@@ -322,7 +331,9 @@ async fn docs_search(http: &reqwest::Client, key: &str, library: &str, topic: &s
             }
             _ => ToolOutput::text_only("error: context7 returned no documentation".into()),
         },
-        Ok(r) => ToolOutput::text_only(format!("error: context7 docs HTTP {}", r.status().as_u16())),
+        Ok(r) => {
+            ToolOutput::text_only(format!("error: context7 docs HTTP {}", r.status().as_u16()))
+        }
         Err(e) => ToolOutput::text_only(format!("error: context7 unreachable: {e}")),
     }
 }
@@ -340,7 +351,9 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
     // Redirects are followed manually (max 5) so every hop is re-checked
     // against the guard — share links (facebook.com/share/...) only work
     // through their redirect.
-    let allowed_origin = reqwest::Url::parse(searxng_url.trim()).ok().map(|u| origin(&u));
+    let allowed_origin = reqwest::Url::parse(searxng_url.trim())
+        .ok()
+        .map(|u| origin(&u));
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TOOL_TIMEOUT)
@@ -448,7 +461,10 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
     // YouTube watch pages carry no transcript in the HTML text, but the
     // player JSON lists caption tracks; fetch the first track so the
     // model gets the spoken content, not just the title.
-    if current.host_str().is_some_and(|h| h.ends_with("youtube.com") || h == "youtu.be") {
+    if current
+        .host_str()
+        .is_some_and(|h| h.ends_with("youtube.com") || h == "youtu.be")
+    {
         if let Some(track) = caption_track_url(&text) {
             if let Ok(r) = client
                 .get(&track)
@@ -476,7 +492,6 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
     }
     ToolOutput::text_only(cap_chars(stripped, FETCH_CAP))
 }
-
 
 /// First caption track URL from a YouTube watch page's player JSON.
 fn caption_track_url(html: &str) -> Option<String> {
