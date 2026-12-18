@@ -160,6 +160,18 @@ function applyAppearance() {
   $('aThinkCollapse').checked = !!appearance.collapseThinkingV2;
 }
 $('aWidth').onchange = e => { appearance.width = e.target.value; applyAppearance(); };
+function applyAppName() {
+  const name = appearance.appName || 'llm-webui';
+  $('brandName').textContent = name;
+  document.title = name;
+}
+$('aAppName').value = appearance.appName || '';
+$('aAppName').onchange = e => {
+  appearance.appName = e.target.value.trim();
+  localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance));
+  applyAppName();
+};
+applyAppName();
 $('aAvatar').onchange = e => {
   const file = e.target.files[0];
   if (!file) return;

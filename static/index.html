@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body><aside>
-  <div class="brand"><img class="brandAvatar" src="/avatar.gif" alt="">llm-webui</div>
+  <div class="brand"><img class="brandAvatar" src="/avatar.gif" alt=""><span id="brandName">llm-webui</span></div>
   <button id="newChat"><span id="newChatIcon"></span>New chat</button>
   <div class="searchWrap"><span id="searchIcon"></span><input type="text" id="chatSearch" placeholder="Search chats… (Ctrl+K)"></div>
   <div class="sideTools"><button id="archivedToggle" aria-pressed="false" title="Show archived chats"></button></div>
@@ -196,6 +196,9 @@
       <div class="field"><label for="aSize">Font size</label><input type="range" id="aSize" min="13" max="20" step="0.5"><span class="num" id="aSizeVal"></span></div>
       <div class="field"><label for="aWeight">Font weight</label><input type="range" id="aWeight" min="300" max="700" step="50"><span class="num" id="aWeightVal"></span></div>
       <div class="field"><label for="aScale">UI scale</label><input type="range" id="aScale" min="85" max="125" step="5"><span class="num" id="aScaleVal"></span></div>
+      <div class="field"><label for="aAppName">App name</label>
+        <input type="text" id="aAppName" placeholder="llm-webui">
+      </div>
       <div class="field"><label for="aAvatar">Assistant avatar (image/gif)</label>
         <input type="file" id="aAvatar" accept="image/*">
       </div>
