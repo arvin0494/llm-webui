@@ -1675,31 +1675,37 @@ refreshList().then(() => {
 refreshWelcome();
 autosize();
 $('input').focus();
-// --- prompt library (per browser) -------------------------------------------
+// --- prompt library (Settings, per browser) ---------------------------------
 function loadPrompts() {
   try { return JSON.parse(localStorage.getItem('llmwebui-prompts') || '[]'); } catch { return []; }
 }
+function savePrompts(p) { localStorage.setItem('llmwebui-prompts', JSON.stringify(p.slice(0, 50))); }
 function renderPrompts() {
-  const sel = $('promptLib');
-  sel.innerHTML = '<option value="">Prompts…</option>';
+  const list = $('promptList');
+  list.innerHTML = '';
   loadPrompts().forEach((p, i) => {
-    const o = document.createElement('option');
-    o.value = String(i);
-    o.textContent = p.slice(0, 40);
-    sel.appendChild(o);
+    const row = document.createElement('div'); row.className = 'field';
+    const ta = document.createElement('textarea'); ta.rows = 3; ta.value = p;
+    ta.onchange = () => { const all = loadPrompts(); all[i] = ta.value; savePrompts(all); };
+    const bar = document.createElement('div'); bar.className = 'field row';
+    const copy = document.createElement('button'); copy.className = 'ghostBtn'; copy.textContent = 'Copy';
+    copy.onclick = async () => { await navigator.clipboard.writeText(ta.value); copy.textContent = 'Copied'; setTimeout(() => copy.textContent = 'Copy', 1200); };
+    const use = document.createElement('button'); use.className = 'ghostBtn'; use.textContent = 'Use in chat';
+    use.onclick = () => { $('input').value = ta.value; autosize(); $('input').focus(); };
+    const del = document.createElement('button'); del.className = 'dangerBtn'; del.textContent = 'Delete';
+    del.onclick = () => { const all = loadPrompts(); all.splice(i, 1); savePrompts(all); renderPrompts(); };
+    bar.append(copy, use, del);
+    row.append(ta, bar);
+    list.appendChild(row);
   });
 }
-$('promptLib').onchange = e => {
-  const p = loadPrompts()[Number(e.target.value)];
-  if (p) { $('input').value = p; autosize(); $('input').focus(); }
-  e.target.value = '';
-};
-$('savePrompt').onclick = () => {
-  const text = $('input').value.trim();
+$('addPrompt').onclick = () => {
+  const text = $('newPrompt').value.trim();
   if (!text) return;
-  const prompts = loadPrompts();
-  if (!prompts.includes(text)) prompts.unshift(text);
-  localStorage.setItem('llmwebui-prompts', JSON.stringify(prompts.slice(0, 50)));
+  const all = loadPrompts();
+  all.unshift(text);
+  savePrompts(all);
+  $('newPrompt').value = '';
   renderPrompts();
 };
 renderPrompts();

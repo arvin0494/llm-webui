@@ -61,8 +61,6 @@
         <div class="cRow">
           <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
           <button id="micBtn" class="iconBtn" title="Voice input" aria-label="Voice input"></button>
-          <select id="promptLib" title="Saved prompts"><option value="">Prompts…</option></select>
-          <button id="savePrompt" class="toolToggle" title="Save current input as a prompt">Save prompt</button>
           <button id="compareBtn" class="toolToggle" title="Send to two models">Compare</button>
           <button id="webSearchToggle" class="toolToggle" title="Web search (SearXNG)" aria-pressed="false" hidden>Web search</button>
           <input type="file" id="file" accept="image/*,video/*" multiple hidden>
@@ -192,6 +190,13 @@
       <div class="field"><label for="aScale">UI scale</label><input type="range" id="aScale" min="85" max="125" step="5"><span class="num" id="aScaleVal"></span></div>
       <label class="checkRow"><input type="checkbox" id="aThinkCollapse"> Collapse thinking by default</label>
       <p class="note">Appearance applies instantly and is saved in this browser only.</p>
+    </details>
+    <details class="setSec">
+      <summary>Prompt library</summary>
+      <p class="note">Saved in this browser. Copy one, paste it into the chat, edit freely there or here.</p>
+      <div id="promptList"></div>
+      <div class="field"><textarea id="newPrompt" rows="3" placeholder="New prompt…"></textarea></div>
+      <button id="addPrompt" class="ghostBtn">Add prompt</button>
     </details>
     <details class="setSec">
       <summary>Data</summary>
