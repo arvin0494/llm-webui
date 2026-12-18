@@ -561,6 +561,7 @@ function renderList() {
       catch (e) { alert('Delete failed: ' + e.message); }
       if (currentId === c.id) {
         currentId = null; currentChat = null;
+        $('compactChat').disabled = true;
         $('msgs').innerHTML = ''; refreshWelcome();
         updateSysPromptBtn();
         updateCtxMeter();

@@ -136,6 +136,8 @@ struct Relay {
     usage_tokens: u64,
     /// Decode seconds accumulated over finished tool rounds (tool wait excluded).
     decode_acc: f64,
+    /// Server rejected stream_options once: omit it in later tool rounds.
+    strip_usage: bool,
     /// Generated characters (content + reasoning) for the fallback estimate.
     gen_chars: usize,
     start: Instant,
@@ -421,6 +423,11 @@ impl Relay {
             "temperature": self.temperature,
             "top_p": self.top_p,
         });
+        if self.strip_usage {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.remove("stream_options");
+            }
+        }
         if !self.effort.is_empty() {
             payload["reasoning_effort"] = json!(self.effort);
         }
@@ -726,7 +733,15 @@ pub async fn completions(
                     + d.compact_summary
                         .as_deref()
                         .map_or(0, |s| s.chars().count() / 4)
-            }) + global_system.chars().count() / 4
+            }) + fresh
+                    .as_ref()
+                    .and_then(|d| d.chat.system_prompt.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&global_system)
+                    .chars()
+                    .count()
+                    / 4
                 + attach_rows.len() * 1000;
             if est as u64 * 10 > limit * 7 {
                 if let Err(e) = chats::run_compaction(&state, id).await {
@@ -884,7 +899,9 @@ pub async fn completions(
         // Review Focus 1: a dead server must surface fast, never hang.
         Err(e) => return Ok(error_response(&format!("cannot reach LLM server: {e}"))),
     };
+    let mut strip_usage = false;
     if response.status().as_u16() == 400 {
+        strip_usage = true;
         // Some servers reject unknown fields: retry once without
         // stream_options (tok/s falls back to the chars/4 estimate).
         let mut retry_payload = payload.clone();
@@ -921,6 +938,7 @@ pub async fn completions(
         phase: Phase::Streaming,
         usage_tokens: 0,
         decode_acc: 0.0,
+        strip_usage: strip_usage,
         gen_chars: 0,
         start,
         first_token: None,
