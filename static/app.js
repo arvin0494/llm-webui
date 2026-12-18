@@ -595,7 +595,8 @@ async function openChat(id) {
 }
 
 $('newChat').onclick = () => {
-  if (aborter) aborter.abort();
+  // Generation keeps running in the background; the server persists the
+  // reply to its own chat even while another chat is open.
   // Draft state: no chat is persisted until the first message is sent
   // (send() creates one lazily), so clicking "New chat" and walking away
   // never leaves an empty "Untitled" chat behind in the list.
@@ -1242,13 +1243,14 @@ function regenerate() {
   streamCompletion(lastUserText, true);
 }
 
-function pushAssistant(content, reasoning, meta) {
-  if (!currentChat) return;
+function pushAssistant(content, reasoning, meta, chatId) {
+  if (!currentChat || (chatId !== undefined && chatId !== currentId)) return;
   currentChat.messages.push({ role: 'assistant', content, reasoning: reasoning || null, meta: meta || null });
   updateCtxMeter();
 }
 
 async function streamCompletion(userText, regenerate, attachmentIds, continueGen, modelOverride) {
+  const streamChatId = currentId; // user may switch chats mid-generation
   const row = addMsg('assistant', '');
   const body = row.querySelector('.msgBody');
   const think = document.createElement('details'); think.className = 'think';
@@ -1358,7 +1360,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
           finishThinking(think, reasoning);
           addRegen(row);
           row._raw = out;
-          pushAssistant(out, reasoning, meta.textContent);
+          pushAssistant(out, reasoning, meta.textContent, streamChatId);
           maybeAutoPreview(out); // full artifacts open the panel by themselves
           if (voice.autoRead && out) speakText(out);
           });
@@ -1371,7 +1373,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
             answer.innerHTML = mdToHtml(out) + '<div class="err">' + esc(msg) + '</div>';
             meta.textContent = 'Interrupted';
             addRegen(row);
-            pushAssistant(out, reasoning, 'Interrupted');
+            pushAssistant(out, reasoning, 'Interrupted', streamChatId);
           } else {
             answer.innerHTML = '<span class="err">' + esc(msg) + '</span>';
           }
@@ -1382,7 +1384,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
       // The connection cut without a terminal event (server died mid-stream).
       finishThinking(think, reasoning);
       answer.innerHTML = (out ? mdToHtml(out) : '') + '<div class="err">Stream ended unexpectedly.</div>';
-      if (out) { addRegen(row); pushAssistant(out, reasoning, 'Interrupted'); }
+      if (out) { addRegen(row); pushAssistant(out, reasoning, 'Interrupted', streamChatId); }
     }
   } catch (e) {
     const stopped = e.name === 'AbortError';
@@ -1395,7 +1397,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
         finishThinking(think, reasoning);
         meta.textContent = 'Stopped';
         addRegen(row);
-        pushAssistant(out, reasoning, 'Stopped');
+        pushAssistant(out, reasoning, 'Stopped', streamChatId);
       } else {
         // Nothing arrived: the server kept no row either — drop the empty row.
         row.remove();
@@ -1407,7 +1409,8 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
   } finally {
     setStreaming(false);
     aborter = null;
-    syncMessageIds(); // persist-side ids for the rows just created (best effort)
+    if (streamChatId === currentId) syncMessageIds(); // ids for rows just created
+    refreshList(); // background-finished chat may have a new title/order
     $('input').focus();
   }
   return preStreamFailure;
