@@ -638,7 +638,11 @@ marked.use({
       return '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
         '<span class="codeBtns">' + preview +
         '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption>' +
-        '<pre><code class="hljs">' + body + '</code></pre></figure>';
+        '<pre><code class="hljs">' + body + '</code></pre>' +
+        // Same Preview/Copy below the block: long code should not need a
+        // scroll back to the top to act on it.
+        '<figcaption class="codeFoot"><span></span><span class="codeBtns">' + preview +
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption></figure>';
     },
     link(tok) {
       const title = tok.title ? ' title="' + esc(tok.title) + '"' : '';
