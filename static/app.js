@@ -1710,16 +1710,6 @@ $('addPrompt').onclick = () => {
 };
 renderPrompts();
 
-// --- compare: same prompt, second model, sequential -------------------------
-$('compareBtn').onclick = async () => {
-  const text = $('input').value.trim();
-  if (!text || aborter) return;
-  const second = prompt('Second model name:');
-  if (!second) return;
-  await send();
-  await streamCompletion(text, true, [], false, second.trim());
-};
-
 // --- stats in Settings -> Data ----------------------------------------------
 async function loadStats() {
   try {
