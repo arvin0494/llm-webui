@@ -111,6 +111,7 @@ impl ToolOutput {
 pub async fn execute(
     http: &reqwest::Client,
     searxng_url: &str,
+    context7_key: &str,
     name: &str,
     args: &Value,
 ) -> ToolOutput {
@@ -128,7 +129,7 @@ pub async fn execute(
             if library.is_empty() {
                 return ToolOutput::text_only("error: docs_search needs a library name".into());
             }
-            docs_search(http, library, topic).await
+            docs_search(http, context7_key, library, topic).await
         }
         "fetch_url" => {
             let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
@@ -272,17 +273,16 @@ fn format_results(body: &Value) -> String {
 /// Context7 docs lookup: resolve library name to an ID, then fetch
 /// snippets for the topic. Needs LLMWEBUI_CONTEXT7_KEY (free key from
 /// context7.com/dashboard); without it the tool reports the setup step.
-async fn docs_search(http: &reqwest::Client, library: &str, topic: &str) -> ToolOutput {
-    let key = std::env::var("LLMWEBUI_CONTEXT7_KEY").unwrap_or_default();
+async fn docs_search(http: &reqwest::Client, key: &str, library: &str, topic: &str) -> ToolOutput {
     if key.trim().is_empty() {
         return ToolOutput::text_only(
-            "error: docs_search not configured: set LLMWEBUI_CONTEXT7_KEY (free key at context7.com/dashboard)".into(),
+            "error: docs_search not configured: set the Context7 API key in Settings (free key at context7.com/dashboard)".into(),
         );
     }
     let search = http
         .get("https://context7.com/api/v2/libs/search")
         .query(&[("libraryName", library), ("query", topic)])
-        .bearer_auth(&key)
+        .bearer_auth(key)
         .timeout(TOOL_TIMEOUT)
         .send()
         .await;
@@ -311,7 +311,7 @@ async fn docs_search(http: &reqwest::Client, library: &str, topic: &str) -> Tool
     match http
         .get("https://context7.com/api/v2/context")
         .query(&[("libraryId", id), ("query", query)])
-        .bearer_auth(&key)
+        .bearer_auth(key)
         .timeout(TOOL_TIMEOUT)
         .send()
         .await

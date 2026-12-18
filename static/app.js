@@ -216,6 +216,8 @@ async function loadSettings() {
   $('sSysPrompt').value = s.system_prompt || '';
   syncPresetPicker();
   $('sSearxng').value = s.searxng_url || '';
+  $('sContext7').value = '';
+  $('sContext7').placeholder = s.context7_key_set ? '(saved — blank keeps)' : '(none)';
   $('sMemAuto').checked = !!s.memory_auto_extract;
   $('sCompactAuto').checked = !!s.compact_auto;
   $('sSttUrl').value = s.stt_url || '';
@@ -233,6 +235,7 @@ async function saveSettings() {
     effort: $('sEffort').value,
     system_prompt: $('sSysPrompt').value,
     searxng_url: $('sSearxng').value.trim(),
+    context7_api_key: $('sContext7').value.trim(),
     memory_auto_extract: $('sMemAuto').checked,
     compact_auto: $('sCompactAuto').checked,
     stt_url: $('sSttUrl').value.trim(),

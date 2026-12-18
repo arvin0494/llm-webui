@@ -28,6 +28,7 @@ pub struct SettingsView {
     /// estimates against this window; 0 hides the meter.
     context_limit: u64,
     searxng_url: String,
+    context7_key_set: bool,
     memory_auto_extract: bool,
     compact_auto: bool,
     stt_url: String,
@@ -48,6 +49,7 @@ pub struct SettingsPut {
     effort: Option<String>,
     system_prompt: Option<String>,
     searxng_url: Option<String>,
+    context7_api_key: Option<String>,
     memory_auto_extract: Option<bool>,
     compact_auto: Option<bool>,
     stt_url: Option<String>,
@@ -81,6 +83,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         system_prompt: cfg.system_prompt.clone(),
         context_limit: cfg.context_limit,
         searxng_url: cfg.searxng_url.clone(),
+        context7_key_set: !cfg.context7_api_key.is_empty(),
         memory_auto_extract: cfg.memory_auto_extract,
         compact_auto: cfg.compact_auto,
         stt_url: cfg.stt_url.clone(),
@@ -167,6 +170,12 @@ pub async fn put_settings(
     }
     if let Some(u) = body.searxng_url {
         cfg.searxng_url = u.trim().trim_end_matches('/').to_string();
+    }
+    // Write-only like the LLM api key: blank keeps, non-empty replaces.
+    if let Some(k) = body.context7_api_key {
+        if !k.trim().is_empty() {
+            cfg.context7_api_key = k.trim().to_string();
+        }
     }
     if let Some(b) = body.memory_auto_extract {
         cfg.memory_auto_extract = b;

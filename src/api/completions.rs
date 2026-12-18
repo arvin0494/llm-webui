@@ -156,6 +156,7 @@ struct Relay {
     top_p: f64,
     effort: String,
     searxng_url: String,
+    context7_key: String,
     tools_enabled: bool,
     /// Settings toggle snapshotted at stream start: when true, finalize()
     /// spawns the background memory extractor for this turn.
@@ -360,7 +361,7 @@ impl Relay {
             let detail = tools::detail(&call.name, &args);
             self.queue
                 .push_back(tool_event(&call.name, &detail, "running", &[]));
-            let output = tools::execute(&self.http, &self.searxng_url, &call.name, &args).await;
+            let output = tools::execute(&self.http, &self.searxng_url, &self.context7_key, &call.name, &args).await;
             let status = if output.text.starts_with("error:") { "error" } else { "done" };
             self.queue
                 .push_back(tool_event(&call.name, &detail, status, &output.images));
@@ -692,6 +693,7 @@ pub async fn completions(
         effort,
         global_system,
         searxng_url,
+        context7_key,
         memory_auto_extract,
     ) = {
         let cfg = state
@@ -706,6 +708,7 @@ pub async fn completions(
             cfg.effort.clone(),
             cfg.system_prompt.clone(),
             cfg.searxng_url.clone(),
+            cfg.context7_api_key.clone(),
             cfg.memory_auto_extract,
         )
     };
@@ -953,6 +956,7 @@ pub async fn completions(
         top_p,
         effort,
         searxng_url,
+        context7_key,
         tools_enabled,
         memory_auto_extract,
         variant_of,

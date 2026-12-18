@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub context_limit: u64,
     /// SearXNG base URL for the web_search tool; empty disables web search.
     pub searxng_url: String,
+    pub context7_api_key: String,
     /// After each normally-finalized turn, ask the model for new durable
     /// facts about the user and store them (source 'auto'). Off by default.
     pub memory_auto_extract: bool,
@@ -62,6 +63,7 @@ impl Default for AppConfig {
             system_prompt: String::new(),
             context_limit: 200_000,
             searxng_url: String::new(),
+            context7_api_key: String::new(),
             memory_auto_extract: false,
             compact_auto: false,
             stt_url: String::new(),
@@ -116,6 +118,7 @@ struct MemorySec {
 #[derive(Default, Deserialize)]
 struct SearchSec {
     searxng_url: Option<String>,
+    context7_api_key: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -166,6 +169,7 @@ struct OutMemory {
 #[derive(Serialize)]
 struct OutSearch {
     searxng_url: String,
+    context7_api_key: String,
 }
 
 #[derive(Serialize)]
@@ -295,6 +299,9 @@ impl AppConfig {
                         if let Some(u) = file.search.searxng_url {
                             cfg.searxng_url = u;
                         }
+                        if let Some(k) = file.search.context7_api_key {
+                            cfg.context7_api_key = k;
+                        }
                         if let Some(b) = file.memory.auto_extract {
                             cfg.memory_auto_extract = b;
                         }
@@ -344,6 +351,7 @@ impl AppConfig {
         cfg.system_prompt = env_str("LLMWEBUI_SYSTEM_PROMPT", cfg.system_prompt);
         cfg.context_limit = env_u64("LLMWEBUI_CONTEXT_LIMIT", cfg.context_limit);
         cfg.searxng_url = env_str("LLMWEBUI_SEARXNG_URL", cfg.searxng_url);
+        cfg.context7_api_key = env_str("LLMWEBUI_CONTEXT7_KEY", cfg.context7_api_key);
         cfg.memory_auto_extract = env_bool("LLMWEBUI_MEMORY_AUTO", cfg.memory_auto_extract);
         cfg.compact_auto = env_bool("LLMWEBUI_COMPACT_AUTO", cfg.compact_auto);
         cfg.stt_url = env_str("LLMWEBUI_STT_URL", cfg.stt_url);
@@ -397,6 +405,7 @@ impl AppConfig {
             },
             search: OutSearch {
                 searxng_url: self.searxng_url.clone(),
+                context7_api_key: self.context7_api_key.clone(),
             },
             memory: OutMemory {
                 auto_extract: self.memory_auto_extract,
