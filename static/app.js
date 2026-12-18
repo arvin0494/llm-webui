@@ -1839,3 +1839,20 @@ async function loadStats() {
     $('statsLine').textContent = `${s.chats} chats · ${s.messages} messages · ~${s.approx_tokens.toLocaleString()} tokens stored`;
   } catch { /* stats are decorative */ }
 }
+
+// Click any avatar/logo to view it large; click again (or Esc) to close.
+document.addEventListener('click', e => {
+  const img = e.target.closest('.avatar img, .brandAvatar');
+  const existing = document.querySelector('.avatarLightbox');
+  if (existing) { existing.remove(); return; }
+  if (!img) return;
+  const box = document.createElement('div');
+  box.className = 'avatarLightbox';
+  const big = document.createElement('img');
+  big.src = img.src;
+  box.appendChild(big);
+  document.body.appendChild(box);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') document.querySelector('.avatarLightbox')?.remove();
+});
