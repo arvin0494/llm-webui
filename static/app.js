@@ -638,12 +638,14 @@ marked.use({
         : esc(tok.text);
       return '<figure class="code"><figcaption><span>' + esc(lang) + '</span>' +
         '<span class="codeBtns">' + preview +
-        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption>' +
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button>' +
+        '<button type="button" class="saveCode">Save</button></span></figcaption>' +
         '<pre><code class="hljs">' + body + '</code></pre>' +
         // Same Preview/Copy below the block: long code should not need a
         // scroll back to the top to act on it.
         '<figcaption class="codeFoot"><span></span><span class="codeBtns">' + preview +
-        '<button type="button" class="copyCode">' + I.copy + ' Copy</button></span></figcaption></figure>';
+        '<button type="button" class="copyCode">' + I.copy + ' Copy</button>' +
+        '<button type="button" class="saveCode">Save</button></span></figcaption></figure>';
     },
     link(tok) {
       const title = tok.title ? ' title="' + esc(tok.title) + '"' : '';
@@ -1456,6 +1458,19 @@ $('msgs').addEventListener('click', e => {
       cc.textContent = 'Copied';
       setTimeout(() => { cc.innerHTML = I.copy + ' Copy'; }, 1200);
     });
+    return;
+  }
+  const sv = e.target.closest('.saveCode');
+  if (sv) {
+    const fig = sv.closest('figure.code');
+    const code = fig.querySelector('code').textContent;
+    const lang = (fig.querySelector('figcaption span').textContent || '').toLowerCase();
+    const ext = { html: 'html', javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts', python: 'py', rust: 'rs', css: 'css', json: 'json', markdown: 'md', md: 'md', sql: 'sql', bash: 'sh', sh: 'sh', toml: 'toml', yaml: 'yaml', text: 'txt' }[lang] || 'txt';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
+    a.download = 'snippet.' + ext;
+    a.click();
+    URL.revokeObjectURL(a.href);
     return;
   }
   const pv = e.target.closest('.previewCode');
