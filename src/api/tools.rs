@@ -47,6 +47,21 @@ pub fn definitions() -> Value {
                     "required": ["url"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "docs_search",
+                "description": "Look up current library/framework documentation via Context7. Use for API questions about a specific library instead of relying on memory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "library": { "type": "string", "description": "Library or framework name, e.g. axum, django, react" },
+                        "topic": { "type": "string", "description": "What to look up, e.g. routing, middleware" }
+                    },
+                    "required": ["library"]
+                }
+            }
         }
     ])
 }
@@ -59,6 +74,13 @@ pub fn detail(name: &str, args: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        "docs_search" => format!(
+            "{} {}",
+            args.get("library").and_then(Value::as_str).unwrap_or(""),
+            args.get("topic").and_then(Value::as_str).unwrap_or("")
+        )
+        .trim()
+        .to_string(),
         "fetch_url" => args
             .get("url")
             .and_then(Value::as_str)
@@ -99,6 +121,14 @@ pub async fn execute(
                 return ToolOutput::text_only("error: web_search needs a non-empty query".into());
             }
             web_search(http, searxng_url, query).await
+        }
+        "docs_search" => {
+            let library = args.get("library").and_then(Value::as_str).unwrap_or("").trim();
+            let topic = args.get("topic").and_then(Value::as_str).unwrap_or("").trim();
+            if library.is_empty() {
+                return ToolOutput::text_only("error: docs_search needs a library name".into());
+            }
+            docs_search(http, library, topic).await
         }
         "fetch_url" => {
             let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
@@ -236,6 +266,65 @@ fn format_results(body: &Value) -> String {
         }
     }
     cap_chars(out.trim_end().to_string(), SEARCH_CAP)
+}
+
+
+/// Context7 docs lookup: resolve library name to an ID, then fetch
+/// snippets for the topic. Needs LLMWEBUI_CONTEXT7_KEY (free key from
+/// context7.com/dashboard); without it the tool reports the setup step.
+async fn docs_search(http: &reqwest::Client, library: &str, topic: &str) -> ToolOutput {
+    let key = std::env::var("LLMWEBUI_CONTEXT7_KEY").unwrap_or_default();
+    if key.trim().is_empty() {
+        return ToolOutput::text_only(
+            "error: docs_search not configured: set LLMWEBUI_CONTEXT7_KEY (free key at context7.com/dashboard)".into(),
+        );
+    }
+    let search = http
+        .get("https://context7.com/api/v2/libs/search")
+        .query(&[("libraryName", library), ("query", topic)])
+        .bearer_auth(&key)
+        .timeout(TOOL_TIMEOUT)
+        .send()
+        .await;
+    let v: Value = match search {
+        Ok(r) if r.status().is_success() => match r.json().await {
+            Ok(v) => v,
+            Err(e) => return ToolOutput::text_only(format!("error: context7 reply unreadable: {e}")),
+        },
+        Ok(r) => {
+            return ToolOutput::text_only(format!(
+                "error: context7 search HTTP {}",
+                r.status().as_u16()
+            ))
+        }
+        Err(e) => return ToolOutput::text_only(format!("error: context7 unreachable: {e}")),
+    };
+    let id = v
+        .pointer("/results/0/id")
+        .or_else(|| v.pointer("/0/id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if id.is_empty() {
+        return ToolOutput::text_only(format!("error: no Context7 library found for {library}"));
+    }
+    let query = if topic.is_empty() { library } else { topic };
+    match http
+        .get("https://context7.com/api/v2/context")
+        .query(&[("libraryId", id), ("query", query)])
+        .bearer_auth(&key)
+        .timeout(TOOL_TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => match r.text().await {
+            Ok(text) if !text.trim().is_empty() => {
+                ToolOutput::text_only(cap_chars(text, FETCH_CAP * 2))
+            }
+            _ => ToolOutput::text_only("error: context7 returned no documentation".into()),
+        },
+        Ok(r) => ToolOutput::text_only(format!("error: context7 docs HTTP {}", r.status().as_u16())),
+        Err(e) => ToolOutput::text_only(format!("error: context7 unreachable: {e}")),
+    }
 }
 
 async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
