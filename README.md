@@ -57,6 +57,23 @@ database plus uploaded attachments) and serves everything on `0.0.0.0:7777`.
 > **Warning:** there is no authentication and no TLS. This tool is meant for a
 > trusted LAN or localhost only. Do not expose it to the internet.
 
+## Voice input
+
+Dictation records in the browser and transcribes on a server — browser
+speech recognition is blocked in Chromium builds, and most model servers
+have no `/v1/audio/transcriptions` route. Run a local whisper.cpp server
+with the helper scripts (they install what is missing, download a
+multilingual model, and start the server on `127.0.0.1:9180`):
+
+- Linux / macOS: `./deploy/run-whisper.sh`
+- Windows: `powershell -ExecutionPolicy Bypass -File .\deploy\run-whisper.ps1`
+
+Then put `http://127.0.0.1:9180/v1` in Settings -> Voice ->
+Transcription server. On a different device than llm-webui, run the
+script there and use that device's LAN IP instead of `127.0.0.1`.
+Read-aloud uses the browser's built-in voices. The mic needs localhost
+or HTTPS.
+
 ## Deploy on another computer
 
 The binary is self-contained (embedded UI, compiled-in SQLite, no runtime
