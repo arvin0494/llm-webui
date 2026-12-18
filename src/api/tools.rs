@@ -16,6 +16,8 @@ const FETCH_CAP: usize = 8000;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// OpenAI-style tool definitions sent upstream when web search is on.
+const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+
 pub fn definitions() -> Value {
     json!([
         {
@@ -265,7 +267,7 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
         Ok(c) => c,
         Err(e) => return ToolOutput::text_only(format!("error: cannot build fetch client: {e}")),
     };
-    let resp = match client.get(url.clone()).send().await {
+    let resp = match client.get(url.clone()).header(reqwest::header::USER_AGENT, BROWSER_UA).send().await {
         Ok(r) => r,
         Err(e) => return ToolOutput::text_only(format!("error: fetch failed: {e}")),
     };
@@ -376,7 +378,7 @@ pub async fn image_proxy(
         Ok(c) => c,
         Err(_) => return fail(StatusCode::BAD_GATEWAY, "client error"),
     };
-    let resp = match client.get(url).send().await {
+    let resp = match client.get(url).header(reqwest::header::USER_AGENT, BROWSER_UA).send().await {
         Ok(r) => r,
         Err(_) => return fail(StatusCode::BAD_GATEWAY, "fetch failed"),
     };
