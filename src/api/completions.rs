@@ -170,7 +170,6 @@ struct Relay {
     /// Variant root for regenerate streams: the new assistant row is stored
     /// as an alternative version of this row's id. None = normal turn.
     variant_of: Option<i64>,
-    append_to: Option<i64>,
     /// Upstream history, grown with assistant tool_calls + tool results.
     messages: Vec<Value>,
     tool_calls: Vec<ToolCallAcc>,
@@ -483,7 +482,6 @@ impl Relay {
                     &meta,
                     self.variant_of,
                     self.append_to,
-            self.append_to,
                 ) {
                     tracing::warn!("failed to persist assistant message: {e}");
                 }
@@ -528,7 +526,6 @@ impl Relay {
                     "Interrupted",
                     self.variant_of,
                     self.append_to,
-            self.append_to,
                 ) {
                     tracing::warn!("failed to persist interrupted partial: {e}");
                 }
@@ -1009,7 +1006,6 @@ pub async fn completions(
             partial,
             variant_of,
             append_to,
-        append_to,
         },
     };
     let stream = unfold(relay, |mut r| async move {
