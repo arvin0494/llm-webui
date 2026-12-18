@@ -247,18 +247,11 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
         return ToolOutput::text_only("error: only http/https urls can be fetched".into());
     }
     // SSRF guard: the model must not reach LAN/loopback services through
-    // this tool. The one exception is the configured SearXNG origin itself
-    // (the user pointed us at it deliberately; tests use it for the mock
-    // page too). Comparing origins, not just hosts: a loopback SearXNG must
-    // not license fetching any other port on localhost.
+    // this tool. The one exception is the configured SearXNG origin itself.
+    // Redirects are followed manually (max 5) so every hop is re-checked
+    // against the guard — share links (facebook.com/share/...) only work
+    // through their redirect.
     let allowed_origin = reqwest::Url::parse(searxng_url.trim()).ok().map(|u| origin(&u));
-    if Some(&origin(&url)) != allowed_origin.as_ref() {
-        if let Err(msg) = check_public_host(&url).await {
-            return ToolOutput::text_only(format!("error: {msg}"));
-        }
-    }
-    // No redirects: a public URL must not bounce the fetch onto the LAN.
-    // The model can fetch the redirect target itself if it is public.
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TOOL_TIMEOUT)
@@ -267,14 +260,46 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
         Ok(c) => c,
         Err(e) => return ToolOutput::text_only(format!("error: cannot build fetch client: {e}")),
     };
-    let resp = match client
-        .get(url.clone())
-        .header(reqwest::header::USER_AGENT, BROWSER_UA)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return ToolOutput::text_only(format!("error: fetch failed: {e}")),
+    let mut current = url;
+    let mut hops = 0;
+    let resp = loop {
+        if Some(&origin(&current)) != allowed_origin.as_ref() {
+            if let Err(msg) = check_public_host(&current).await {
+                return ToolOutput::text_only(format!("error: {msg}"));
+            }
+        }
+        let r = match client
+            .get(current.clone())
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return ToolOutput::text_only(format!("error: fetch failed: {e}")),
+        };
+        if !r.status().is_redirection() {
+            break r;
+        }
+        let loc = r
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        match current.join(&loc) {
+            Ok(next) if matches!(next.scheme(), "http" | "https") => {
+                current = next;
+            }
+            _ => {
+                return ToolOutput::text_only(format!(
+                    "error: page redirects to {loc}; fetch that url directly"
+                ));
+            }
+        }
+        hops += 1;
+        if hops > 5 {
+            return ToolOutput::text_only("error: too many redirects".into());
+        }
     };
     let status = resp.status();
     if status.is_redirection() {
