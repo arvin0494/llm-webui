@@ -1549,7 +1549,11 @@ $('micBtn').onclick = async () => {
   if (recorder) { recorder.stop(); return; }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({
+      // Raw voice for whisper: browser noise suppression eats quiet
+      // speech; auto gain lifts a weak mic instead.
+      audio: { autoGainControl: true, noiseSuppression: false, echoCancellation: false },
+    });
   } catch (e) {
     alert('Microphone unavailable: ' + e.message);
     return;
