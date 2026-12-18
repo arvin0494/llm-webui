@@ -160,6 +160,18 @@ function applyAppearance() {
   $('aThinkCollapse').checked = !!appearance.collapseThinkingV2;
 }
 $('aWidth').onchange = e => { appearance.width = e.target.value; applyAppearance(); };
+$('aAvatar').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    appearance.avatar = reader.result; // data URL, gif keeps animating
+    try { localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance)); }
+    catch { alert('Avatar too large for browser storage; use a smaller gif.'); return; }
+    if (currentId !== null) openChat(currentId); // re-render avatars
+  };
+  reader.readAsDataURL(file);
+};
 $('aFont').onchange = e => { appearance.font = e.target.value; applyAppearance(); };
 $('aSize').oninput = e => { appearance.size = parseFloat(e.target.value); applyAppearance(); };
 $('aWeight').oninput = e => { appearance.weight = parseInt(e.target.value, 10); applyAppearance(); };
@@ -678,7 +690,14 @@ function addMsg(role, text, opts) {
   row.className = 'msgRow ' + role;
   row._raw = text;
   const av = document.createElement('div'); av.className = 'avatar';
-  av.innerHTML = role === 'user' ? I.user : I.mountain;
+  if (role !== 'user') {
+    const im = document.createElement('img');
+    im.src = appearance.avatar || '/avatar.gif'; // default avatar, upload overrides
+    im.alt = '';
+    av.appendChild(im);
+  } else {
+    av.innerHTML = role === 'user' ? I.user : I.mountain;
+  }
   const main = document.createElement('div'); main.className = 'msgMain';
   const head = document.createElement('div'); head.className = 'msgHead';
   head.textContent = role === 'user' ? 'You' : ($('model').value.trim() || 'Assistant');

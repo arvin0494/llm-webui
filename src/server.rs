@@ -22,6 +22,8 @@ const APP_JS: &str = include_str!("../static/app.js");
 const MARKED_JS: &str = include_str!("../static/vendor/marked.min.js");
 const PURIFY_JS: &str = include_str!("../static/vendor/purify.min.js");
 const HIGHLIGHT_JS: &str = include_str!("../static/vendor/highlight.min.js");
+// Default assistant avatar (user-chosen GIF, replace static/avatar.gif).
+const AVATAR_GIF_B64: &str = include_str!("../static/avatar.gif.b64");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -59,6 +61,15 @@ async fn highlight_js() -> impl IntoResponse {
     )
 }
 
+async fn avatar_gif() -> impl IntoResponse {
+    use base64::Engine;
+    let cleaned: String = AVATAR_GIF_B64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .unwrap_or_default();
+    ([(header::CONTENT_TYPE, "image/gif")], bytes)
+}
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
@@ -67,6 +78,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/vendor/marked.min.js", get(marked_js))
         .route("/vendor/purify.min.js", get(purify_js))
         .route("/vendor/highlight.min.js", get(highlight_js))
+        .route("/avatar.gif", get(avatar_gif))
         // The login page/endpoint stay reachable even when a token is set;
         // the auth middleware exempts the /login path itself.
         .route("/login", get(auth::login_page).post(auth::login_submit))
