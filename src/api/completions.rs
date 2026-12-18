@@ -134,6 +134,8 @@ struct Relay {
     /// Server-reported completion tokens (usage chunk), summed over tool
     /// rounds. Zero when the server never reports usage.
     usage_tokens: u64,
+    /// Decode seconds accumulated over finished tool rounds (tool wait excluded).
+    decode_acc: f64,
     /// Generated characters (content + reasoning) for the fallback estimate.
     gen_chars: usize,
     start: Instant,
@@ -321,6 +323,10 @@ impl Relay {
             return;
         }
         self.rounds += 1;
+        // Close this round's decode window; tool latency must not dilute tok/s.
+        if let Some(t) = self.first_token.take() {
+            self.decode_acc += t.elapsed().as_secs_f64();
+        }
 
         // The tool round's own text ("I'll search…") streamed to the UI but
         // is not the answer; truncate it from the persisted partial.
@@ -429,11 +435,10 @@ impl Relay {
     fn finalize(&mut self) {
         let secs = self.start.elapsed().as_secs_f64();
         // Decode time excludes prefill/TTFT; total time stays in the meta.
-        let decode_secs = self
-            .first_token
-            .map(|t| t.elapsed().as_secs_f64())
-            .filter(|s| *s > 1e-6)
-            .unwrap_or(secs);
+        let decode_secs = (self.decode_acc
+            + self.first_token.map_or(0.0, |t| t.elapsed().as_secs_f64()))
+        .max(1e-6)
+        .min(secs.max(1e-6));
         let exact = self.usage_tokens > 0;
         let tokens = if exact {
             self.usage_tokens
@@ -708,16 +713,21 @@ pub async fn completions(
             .map(|c| (c.compact_auto, c.context_limit))
             .unwrap_or((false, 0));
         if auto && limit > 0 {
-            let est: usize = detail
-                .messages
-                .iter()
-                .filter(|m| detail.compact_up_to.is_none_or(|u| m.id > u))
-                .map(|m| m.content.chars().count() / 4)
-                .sum::<usize>()
-                + detail
-                    .compact_summary
-                    .as_deref()
-                    .map_or(0, |s| s.chars().count() / 4);
+            // Fresh snapshot: includes the just-persisted user message.
+            // Formula mirrors the frontend meter (system prompt and
+            // latest-turn attachments counted too).
+            let fresh = state.db.get_chat(id).ok().flatten();
+            let est: usize = fresh.as_ref().map_or(0, |d| {
+                d.messages
+                    .iter()
+                    .filter(|m| d.compact_up_to.is_none_or(|u| m.id > u))
+                    .map(|m| m.content.chars().count() / 4)
+                    .sum::<usize>()
+                    + d.compact_summary
+                        .as_deref()
+                        .map_or(0, |s| s.chars().count() / 4)
+            }) + global_system.chars().count() / 4
+                + attach_rows.len() * 1000;
             if est as u64 * 10 > limit * 7 {
                 if let Err(e) = chats::run_compaction(&state, id).await {
                     tracing::warn!("auto-compaction skipped: {e}");
@@ -869,11 +879,28 @@ pub async fn completions(
     }
 
     let start = Instant::now();
-    let response = match req.send().await {
+    let mut response = match req.send().await {
         Ok(r) => r,
         // Review Focus 1: a dead server must surface fast, never hang.
         Err(e) => return Ok(error_response(&format!("cannot reach LLM server: {e}"))),
     };
+    if response.status().as_u16() == 400 {
+        // Some servers reject unknown fields: retry once without
+        // stream_options (tok/s falls back to the chars/4 estimate).
+        let mut retry_payload = payload.clone();
+        if let Some(obj) = retry_payload.as_object_mut() {
+            obj.remove("stream_options");
+        }
+        let mut retry = state.http.post(&url).json(&retry_payload);
+        if !api_key.is_empty() {
+            retry = retry.bearer_auth(&api_key);
+        }
+        if let Ok(r) = retry.send().await {
+            if r.status().is_success() {
+                response = r;
+            }
+        }
+    }
 
     if !response.status().is_success() {
         // Review Focus 2: an upstream 4xx/5xx (e.g. a server rejecting a
@@ -893,6 +920,7 @@ pub async fn completions(
         queue: VecDeque::new(),
         phase: Phase::Streaming,
         usage_tokens: 0,
+        decode_acc: 0.0,
         gen_chars: 0,
         start,
         first_token: None,

@@ -83,6 +83,7 @@ $('archivedToggle').innerHTML = I.archive + '<span>Archived</span>';
 $('sysPromptBtn').innerHTML = I.prompt;
 $('micBtn').innerHTML = I.mic;
 $('compactChat').innerHTML = I.compact;
+$('compactChat').disabled = true; // enabled when a chat is open
 $('closeSysModal').innerHTML = I.x;
 $('compactChat').onclick = async () => {
   if (currentId === null || aborter) return;
@@ -576,6 +577,7 @@ async function openChat(id) {
   try { detail = await api('GET', '/api/chats/' + id); }
   catch (e) { alert('Could not open chat: ' + e.message); return; }
   currentId = id;
+  $('compactChat').disabled = false;
   currentChat = detail;
   currentSysPrompt = detail.system_prompt || '';
   updateSysPromptBtn();
@@ -593,6 +595,7 @@ $('newChat').onclick = () => {
   // (send() creates one lazily), so clicking "New chat" and walking away
   // never leaves an empty "Untitled" chat behind in the list.
   currentId = null; currentChat = null; currentSysPrompt = '';
+  $('compactChat').disabled = true;
   const all = savedScroll(); delete all._open;
   try { localStorage.setItem(SCROLL_KEY, JSON.stringify(all)); } catch {}
   updateSysPromptBtn();

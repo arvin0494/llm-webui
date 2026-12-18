@@ -263,7 +263,7 @@ pub const COMPACT_KEEP_RECENT: usize = 6;
 /// original messages stay stored and visible; only the upstream payload
 /// swaps them for the summary. Returns how many messages the summary now
 /// covers. Failure leaves the chat untouched.
-pub async fn run_compaction(state: &AppState, id: i64) -> Result<usize, AppError> {
+pub async fn run_compaction(state: &AppState, id: i64) -> Result<(usize, String, i64), AppError> {
     let detail = state
         .db
         .get_chat(id)?
@@ -280,7 +280,7 @@ pub async fn run_compaction(state: &AppState, id: i64) -> Result<usize, AppError
         ));
     }
     let fold = &fresh[..fresh.len() - COMPACT_KEEP_RECENT];
-    let up_to = fold.last().map(|m| m.id).unwrap_or(already);
+    let up_to = fold.last().map(|m| m.id).unwrap_or(already); // fold is non-empty here
 
     let (base_url, api_key, model) = {
         let cfg = state
@@ -330,9 +330,9 @@ pub async fn run_compaction(state: &AppState, id: i64) -> Result<usize, AppError
     let resp = req
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("cannot reach LLM server: {e}")))?;
+        .map_err(|e| AppError::Upstream(format!("cannot reach LLM server: {e}")))?;
     if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
+        return Err(AppError::Upstream(format!(
             "compaction failed: HTTP {}",
             resp.status().as_u16()
         )));
@@ -347,9 +347,12 @@ pub async fn run_compaction(state: &AppState, id: i64) -> Result<usize, AppError
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Internal("compaction returned no summary".into()))?;
-    state.db.set_compaction(id, summary, up_to)?;
+    // Clamp: a rambling summary bigger than what it replaced would keep
+    // the payload hot with no way to re-compact.
+    let summary: String = summary.chars().take(4000).collect();
+    state.db.set_compaction(id, &summary, up_to)?;
     let covered = detail.messages.iter().filter(|m| m.id <= up_to).count();
-    Ok(covered)
+    Ok((covered, summary, up_to))
 }
 
 /// POST /api/chats/{id}/compact — fold older messages into a summary.
@@ -357,15 +360,11 @@ pub async fn compact_chat(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let covered = run_compaction(&state, id).await?;
-    let detail = state
-        .db
-        .get_chat(id)?
-        .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
+    let (covered, summary, up_to) = run_compaction(&state, id).await?;
     Ok(Json(serde_json::json!({
         "covered": covered,
-        "compact_summary": detail.compact_summary,
-        "compact_up_to": detail.compact_up_to,
+        "compact_summary": summary,
+        "compact_up_to": up_to,
     })))
 }
 
