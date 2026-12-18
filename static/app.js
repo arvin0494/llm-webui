@@ -720,7 +720,7 @@ function addMsg(role, text, opts) {
   row.className = 'msgRow ' + role;
   row._raw = text;
   const av = document.createElement('div'); av.className = 'avatar';
-  const avatarSrc = role === 'user' ? appearance.userAvatar : (appearance.avatar || '/avatar.gif');
+  const avatarSrc = role === 'user' ? (appearance.userAvatar || '/user-avatar.gif') : (appearance.avatar || '/avatar.gif');
   if (avatarSrc) {
     const im = document.createElement('img');
     im.src = avatarSrc;

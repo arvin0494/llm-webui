@@ -9,9 +9,7 @@ use axum::{
     Router,
 };
 
-use crate::api::{
-    backup, chats, completions, memories, settings, status, tools, transcribe, uploads,
-};
+use crate::api::{backup, chats, completions, memories, settings, status, tools, transcribe, uploads};
 use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
@@ -26,6 +24,7 @@ const PURIFY_JS: &str = include_str!("../static/vendor/purify.min.js");
 const HIGHLIGHT_JS: &str = include_str!("../static/vendor/highlight.min.js");
 // Default assistant avatar (user-chosen GIF, replace static/avatar.gif).
 const AVATAR_GIF_B64: &str = include_str!("../static/avatar.gif.b64");
+const USER_AVATAR_GIF_B64: &str = include_str!("../static/user-avatar.gif.b64");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -64,11 +63,16 @@ async fn highlight_js() -> impl IntoResponse {
 }
 
 async fn avatar_gif() -> impl IntoResponse {
+    gif_response(AVATAR_GIF_B64)
+}
+
+async fn user_avatar_gif() -> impl IntoResponse {
+    gif_response(USER_AVATAR_GIF_B64)
+}
+
+fn gif_response(b64: &str) -> impl IntoResponse {
     use base64::Engine;
-    let cleaned: String = AVATAR_GIF_B64
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(cleaned)
         .unwrap_or_default();
@@ -84,20 +88,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/vendor/purify.min.js", get(purify_js))
         .route("/vendor/highlight.min.js", get(highlight_js))
         .route("/avatar.gif", get(avatar_gif))
+        .route("/user-avatar.gif", get(user_avatar_gif))
         // The login page/endpoint stay reachable even when a token is set;
         // the auth middleware exempts the /login path itself.
         .route("/login", get(auth::login_page).post(auth::login_submit))
-        .route(
-            "/api/chats",
-            get(chats::list_chats).post(chats::create_chat),
-        )
+        .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
         .route("/api/stats", get(chats::stats))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
             "/api/chats/{id}",
-            get(chats::get_chat)
-                .patch(chats::update_chat)
-                .delete(chats::delete_chat),
+            get(chats::get_chat).patch(chats::update_chat).delete(chats::delete_chat),
         )
         .route(
             "/api/chats/{id}/completions",
