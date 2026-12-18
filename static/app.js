@@ -1266,6 +1266,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
   setStreaming(true);
   aborter = new AbortController();
   let out = '', reasoning = '', gotDone = false, gotError = false;
+  let lastRender = 0; // throttle markdown re-render on long generations
   // True once the response headers arrived: streaming began and the server
   // has linked the attachments. Anything that fails before this point is a
   // pre-stream rejection.
@@ -1311,13 +1312,19 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
         if (curEvent === 'delta') {
           if (d.reasoning) {
             reasoning += d.reasoning;
-            think.querySelector('.t').textContent = reasoning;
+            think.querySelector('.t').append(d.reasoning); // append, not full rewrite
             autoScroll();
           }
           if (d.content) {
             out += d.content;
-            answer.innerHTML = mdToHtml(out);
-            autoScroll();
+            // Re-parsing the whole markdown per token is O(n^2) and hangs
+            // the tab on long HTML generations; render at most 5x/second.
+            const now = performance.now();
+            if (now - lastRender > 200) {
+              lastRender = now;
+              answer.innerHTML = mdToHtml(out);
+              autoScroll();
+            }
           }
         } else if (curEvent === 'tool') {
           // One line per tool call; the running line flips to done/error.
