@@ -1509,13 +1509,17 @@ function maybeAutoPreview(text) {
 
 // --- voice: dictation + read aloud (browser APIs, no server) -------------------
 const VOICE_KEY = 'llmwebui-voice';
-let voice = { lang: 'fil-PH', autoRead: false };
+let voice = { lang: 'fil-PH', autoRead: false, autoGain: true, noiseSup: false };
 try { voice = { ...voice, ...JSON.parse(localStorage.getItem(VOICE_KEY) || '{}') }; } catch {}
 function saveVoice() { try { localStorage.setItem(VOICE_KEY, JSON.stringify(voice)); } catch {} }
 $('vLang').value = voice.lang;
 $('vAutoRead').checked = !!voice.autoRead;
+$('vAutoGain').checked = voice.autoGain !== false;
+$('vNoiseSup').checked = !!voice.noiseSup;
 $('vLang').onchange = e => { voice.lang = e.target.value; saveVoice(); };
 $('vAutoRead').onchange = e => { voice.autoRead = e.target.checked; saveVoice(); };
+$('vAutoGain').onchange = e => { voice.autoGain = e.target.checked; saveVoice(); };
+$('vNoiseSup').onchange = e => { voice.noiseSup = e.target.checked; saveVoice(); };
 
 function speakText(raw) {
   if (!('speechSynthesis' in window)) { alert('This browser has no speech synthesis.'); return; }
@@ -1552,7 +1556,7 @@ $('micBtn').onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({
       // Raw voice for whisper: browser noise suppression eats quiet
       // speech; auto gain lifts a weak mic instead.
-      audio: { autoGainControl: true, noiseSuppression: false, echoCancellation: false },
+      audio: { autoGainControl: voice.autoGain !== false, noiseSuppression: !!voice.noiseSup, echoCancellation: false },
     });
   } catch (e) {
     alert('Microphone unavailable: ' + e.message);
