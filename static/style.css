@@ -107,9 +107,10 @@ figure.code { position:relative; background:var(--code-bg); border:1px solid var
 figure.code figcaption { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); font-size:11.5px; color:var(--faint); }
 figure.code pre { padding:12px 14px; overflow-x:auto; font-size:13px; line-height:1.55; }
 figure.code code { background:none; padding:0; font-size:inherit; }
-.copyCode, .previewCode { background:transparent; border:0; color:var(--faint); font-size:11.5px; cursor:pointer; padding:2px 6px; border-radius:5px; }
-.copyCode:hover, .previewCode:hover { color:var(--text); background:var(--panel2); }
-.codeBtns { display:flex; align-items:center; gap:2px; }
+.copyCode, .previewCode, .saveCode { background:transparent; border:0; color:var(--faint); font-size:11.5px; cursor:pointer; padding:2px 6px; border-radius:5px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.copyCode:hover, .previewCode:hover, .saveCode:hover { color:var(--text); background:var(--panel2); }
+.copyCode svg { width:12px; height:12px; }
+.codeBtns { display:flex; align-items:center; gap:2px; flex-wrap:nowrap; }
 /* Artifacts-style preview panel on the right; chat shrinks beside it. */
 #previewPanel { flex:0 0 46%; min-width:380px; max-width:62vw; display:flex; flex-direction:column; background:var(--side); border-left:1px solid var(--line); }
 #previewPanel[hidden] { display:none; }
