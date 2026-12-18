@@ -39,6 +39,14 @@ if [ "$backend" != "cpu" ] || ! command -v whisper-server >/dev/null 2>&1; then
   else
     # No package on this distro (e.g. Debian/Ubuntu): build from source.
     echo "No whisper-cpp package here; building from source ..."
+    # GPU build dependencies (headers + shader compiler).
+    if [ "$backend" = "vulkan" ]; then
+      if command -v pacman >/dev/null 2>&1; then sudo pacman -S --needed vulkan-headers shaderc
+      elif command -v apt-get >/dev/null 2>&1; then sudo apt-get install -y libvulkan-dev glslang-tools spirv-headers
+      elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y vulkan-headers shaderc glslang
+      elif command -v zypper >/dev/null 2>&1; then sudo zypper install -y vulkan-devel shaderc glslang
+      fi
+    fi
     src="$HOME/.local/src/whisper.cpp"
     command -v git >/dev/null 2>&1 || install_pkg git
     command -v cmake >/dev/null 2>&1 || install_pkg cmake
