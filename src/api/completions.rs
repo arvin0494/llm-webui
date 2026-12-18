@@ -33,6 +33,8 @@ pub struct ChatRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub regenerate: Option<bool>,
+    #[serde(default)]
+    pub continue_generation: bool,
     /// Ids of previously uploaded attachments to attach to this turn.
     #[serde(default)]
     pub attachment_ids: Vec<i64>,
@@ -83,6 +85,7 @@ struct StopGuard {
     partial: Arc<Mutex<Partial>>,
     /// Variant root for regenerate streams (see Relay.variant_of).
     variant_of: Option<i64>,
+    append_to: Option<i64>,
 }
 
 impl Drop for StopGuard {
@@ -108,6 +111,7 @@ impl Drop for StopGuard {
             reasoning.as_deref(),
             "Stopped",
             self.variant_of,
+            self.append_to,
         ) {
             tracing::warn!("failed to persist stopped partial: {e}");
         }
@@ -138,6 +142,8 @@ struct Relay {
     decode_acc: f64,
     /// Server rejected stream_options once: omit it in later tool rounds.
     strip_usage: bool,
+    /// Continue mode: append to this assistant row instead of a new one.
+    append_to: Option<i64>,
     /// Generated characters (content + reasoning) for the fallback estimate.
     gen_chars: usize,
     start: Instant,
@@ -164,6 +170,7 @@ struct Relay {
     /// Variant root for regenerate streams: the new assistant row is stored
     /// as an alternative version of this row's id. None = normal turn.
     variant_of: Option<i64>,
+    append_to: Option<i64>,
     /// Upstream history, grown with assistant tool_calls + tool results.
     messages: Vec<Value>,
     tool_calls: Vec<ToolCallAcc>,
@@ -475,6 +482,8 @@ impl Relay {
                     reasoning.as_deref(),
                     &meta,
                     self.variant_of,
+                    self.append_to,
+            self.append_to,
                 ) {
                     tracing::warn!("failed to persist assistant message: {e}");
                 }
@@ -518,6 +527,8 @@ impl Relay {
                     reasoning.as_deref(),
                     "Interrupted",
                     self.variant_of,
+                    self.append_to,
+            self.append_to,
                 ) {
                     tracing::warn!("failed to persist interrupted partial: {e}");
                 }
@@ -547,7 +558,12 @@ fn persist_assistant(
     reasoning: Option<&str>,
     meta: &str,
     variant_of: Option<i64>,
+    append_to: Option<i64>,
 ) -> rusqlite::Result<i64> {
+    if let Some(mid) = append_to {
+        db.append_to_message(mid, content, meta)?;
+        return Ok(mid);
+    }
     match variant_of {
         Some(root) => {
             db.add_message_variant(chat_id, "assistant", content, reasoning, Some(meta), root)
@@ -597,8 +613,9 @@ pub async fn completions(
         .ok_or_else(|| AppError::NotFound(format!("chat {id} not found")))?;
 
     let regenerate = body.regenerate.unwrap_or(false);
+    let continue_generation = body.continue_generation;
     // Attachment-only turns are legal; a bare empty message is not.
-    if !regenerate && body.text.trim().is_empty() && body.attachment_ids.is_empty() {
+    if !regenerate && !continue_generation && body.text.trim().is_empty() && body.attachment_ids.is_empty() {
         return Err(AppError::BadRequest("message text is empty".into()));
     }
 
@@ -651,7 +668,22 @@ pub async fn completions(
     // carries as an alternative to the reply it replaces (None for normal
     // turns, and for a regenerate with no reply to version).
     let variant_of;
-    if regenerate {
+    let append_to = if continue_generation {
+        detail
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.id)
+    } else {
+        None
+    };
+    if continue_generation {
+        if append_to.is_none() {
+            return Err(AppError::BadRequest("no assistant message to continue".into()));
+        }
+        variant_of = None;
+    } else if regenerate {
         // The current reply stays on disk as a version; generation restarts
         // from the last user message.
         variant_of = state.db.deactivate_last_reply(id)?;
@@ -829,6 +861,12 @@ pub async fn completions(
     if messages.is_empty() {
         return Err(AppError::BadRequest("nothing to generate from".into()));
     }
+    if continue_generation {
+        messages.push(json!({
+            "role": "user",
+            "content": "Continue exactly where your previous message left off. Do not repeat anything; output only the continuation.",
+        }));
+    }
 
     // Effective system prompt: the chat's own when non-blank, else the global
     // one. Memories ride along as an extra section below it (see
@@ -960,6 +998,7 @@ pub async fn completions(
         tools_enabled,
         memory_auto_extract,
         variant_of,
+        append_to,
         messages,
         tool_calls: Vec::new(),
         rounds: 0,
@@ -969,6 +1008,8 @@ pub async fn completions(
             chat_id: id,
             partial,
             variant_of,
+            append_to,
+        append_to,
         },
     };
     let stream = unfold(relay, |mut r| async move {

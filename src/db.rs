@@ -624,6 +624,16 @@ impl Db {
     }
 
     /// Append a message; reasoning/meta stay NULL unless provided.
+    /// Append generated text to an existing message (continue generation).
+    pub fn append_to_message(&self, id: i64, extra: &str, meta: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE messages SET content = content || ?1, meta = ?2 WHERE id = ?3",
+            rusqlite::params![extra, meta, id],
+        )?;
+        Ok(())
+    }
+
     pub fn add_message(
         &self,
         chat_id: i64,

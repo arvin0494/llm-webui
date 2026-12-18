@@ -706,7 +706,10 @@ function addRegen(row) {
   if (row.querySelector('.regenMsg')) return;
   const rg = document.createElement('button'); rg.className = 'iconBtn regenMsg'; rg.title = 'Regenerate'; rg.innerHTML = I.regen;
   rg.onclick = regenerate;
+  const ct = document.createElement('button'); ct.className = 'iconBtn continueMsg'; ct.title = 'Continue generation'; ct.textContent = '▶';
+  ct.onclick = () => { if (!aborter && currentId !== null) streamCompletion('', false, [], true); };
   const meta = row.querySelector('.meta');
+  row.querySelector('.actions').insertBefore(ct, meta);
   row.querySelector('.actions').insertBefore(rg, meta);
 }
 
@@ -1240,7 +1243,7 @@ function pushAssistant(content, reasoning, meta) {
   updateCtxMeter();
 }
 
-async function streamCompletion(userText, regenerate, attachmentIds) {
+async function streamCompletion(userText, regenerate, attachmentIds, continueGen) {
   const row = addMsg('assistant', '');
   const body = row.querySelector('.msgBody');
   const think = document.createElement('details'); think.className = 'think';
@@ -1268,7 +1271,7 @@ async function streamCompletion(userText, regenerate, attachmentIds) {
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
+      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
