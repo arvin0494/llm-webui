@@ -1378,6 +1378,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
           const tokps = secs > 0 ? tokens / secs : tokens;
           meta.textContent = (d.exact ? '' : '~') + tokps.toFixed(1) + ' tok/s · ' + (d.total_seconds || secs).toFixed(1) + 's';
           finishThinking(think, reasoning);
+          answer.innerHTML = mdToHtml(out); // final render: throttle may lag the tail
           addRegen(row);
           row._raw = out;
           pushAssistant(out, reasoning, meta.textContent, streamChatId);
@@ -1415,6 +1416,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
       // The server persists whatever arrived with "Stopped" meta; mirror it.
       if (out) {
         finishThinking(think, reasoning);
+        if (out) answer.innerHTML = mdToHtml(out);
         meta.textContent = 'Stopped';
         addRegen(row);
         pushAssistant(out, reasoning, 'Stopped', streamChatId);
