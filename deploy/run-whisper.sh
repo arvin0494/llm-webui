@@ -7,6 +7,11 @@
 #   http://127.0.0.1:9180/v1
 set -e
 
+# Backend: cpu (default, packaged), vulkan, or cuda (built from source).
+#   WHISPER_BACKEND=vulkan ./deploy/run-whisper.sh
+backend="${WHISPER_BACKEND:-cpu}"
+case "$backend" in cpu|vulkan|cuda) ;; *) echo "WHISPER_BACKEND must be cpu, vulkan, or cuda" >&2; exit 1;; esac
+
 model_dir="$HOME/.local/share/whisper"
 # Multilingual small (quantized, ~190 MB): base is weak on Taglish, .en
 # models cannot do Tagalog at all.
@@ -27,9 +32,11 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   install_pkg ffmpeg || { echo "Install ffmpeg manually, then rerun." >&2; exit 1; }
 fi
 
-if ! command -v whisper-server >/dev/null 2>&1; then
-  echo "Installing whisper.cpp ..."
-  if ! install_pkg whisper-cpp && ! command -v whisper-server >/dev/null 2>&1; then
+if [ "$backend" != "cpu" ] || ! command -v whisper-server >/dev/null 2>&1; then
+  echo "Installing whisper.cpp ($backend) ..."
+  if [ "$backend" = "cpu" ] && install_pkg whisper-cpp && command -v whisper-server >/dev/null 2>&1; then
+    :
+  else
     # No package on this distro (e.g. Debian/Ubuntu): build from source.
     echo "No whisper-cpp package here; building from source ..."
     src="$HOME/.local/src/whisper.cpp"
@@ -39,12 +46,23 @@ if ! command -v whisper-server >/dev/null 2>&1; then
       mkdir -p "$(dirname "$src")"
       git clone --depth 1 https://github.com/ggml-org/whisper.cpp "$src"
     fi
-    cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$src/build" -j --target whisper-server
+    case "$backend" in
+      vulkan) gpu_flag="-DGGML_VULKAN=ON" ;;
+      cuda)   gpu_flag="-DGGML_CUDA=ON" ;;
+      *)      gpu_flag="" ;;
+    esac
+    cmake -S "$src" -B "$src/build-$backend" -DCMAKE_BUILD_TYPE=Release $gpu_flag
+    cmake --build "$src/build-$backend" -j --target whisper-server
     mkdir -p "$HOME/.local/bin"
-    cp "$src/build/bin/whisper-server" "$HOME/.local/bin/"
+    cp "$src/build-$backend/bin/whisper-server" "$HOME/.local/bin/whisper-server-$backend"
     PATH="$HOME/.local/bin:$PATH"
   fi
+fi
+# Prefer the backend-specific build when one exists.
+if [ -x "$HOME/.local/bin/whisper-server-$backend" ]; then
+  whisper_bin="$HOME/.local/bin/whisper-server-$backend"
+else
+  whisper_bin="whisper-server"
 fi
 
 if [ ! -f "$model" ]; then
@@ -65,7 +83,7 @@ echo "Put that in llm-webui Settings -> Voice -> Transcription server."
 # --inference-path makes it answer the OpenAI route llm-webui calls.
 # --convert (needs ffmpeg) accepts the WebM/Opus audio browsers record;
 # without it only WAV works. --language auto handles Taglish.
-exec whisper-server \
+exec "$whisper_bin" \
   -m "$model" \
   --host 127.0.0.1 --port 9180 \
   --inference-path /v1/audio/transcriptions \

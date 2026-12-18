@@ -4,6 +4,14 @@
 #   http://127.0.0.1:9180/v1
 $ErrorActionPreference = 'Stop'
 
+# Backend: cpu (default), cuda, or vulkan (no official Windows build;
+# falls back to cpu).  $env:WHISPER_BACKEND = 'cuda'; .\run-whisper.ps1
+$backend = if ($env:WHISPER_BACKEND) { $env:WHISPER_BACKEND } else { 'cpu' }
+if ($backend -eq 'vulkan') {
+  Write-Host 'No official Vulkan Windows build; using cpu. (Linux script builds Vulkan.)'
+  $backend = 'cpu'
+}
+
 $root  = Join-Path $env:LOCALAPPDATA 'whisper'
 $model = Join-Path $root 'ggml-small-q5_1.bin'   # multilingual, ~190 MB, Taglish-capable
 New-Item -ItemType Directory -Force $root | Out-Null
@@ -20,8 +28,9 @@ $server = Get-ChildItem -Path $root -Recurse -Filter 'whisper-server.exe' -Error
 if (-not $server) {
   Write-Host 'Downloading whisper.cpp (official Windows build) ...'
   $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30'
-  $asset = $rel.assets | Where-Object { $_.name -eq 'whisper-bin-x64.zip' } | Select-Object -First 1
-  if (-not $asset) { throw 'whisper-bin-x64.zip not found in recent releases' }
+  $pattern = if ($backend -eq 'cuda') { 'whisper-bin-win-cuda-*-x64.zip' } else { 'whisper-bin-x64.zip' }
+  $asset = $rel.assets | Where-Object { $_.name -like $pattern } | Select-Object -First 1
+  if (-not $asset) { throw "$pattern not found in recent releases" }
   $zip = Join-Path $root 'whisper-bin-x64.zip'
   Invoke-WebRequest $asset.browser_download_url -OutFile $zip
   Expand-Archive $zip -DestinationPath $root -Force
