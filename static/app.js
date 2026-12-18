@@ -171,6 +171,25 @@ $('aAppName').oninput = e => {
   applyAppName();
 };
 applyAppName();
+for (const [id, key] of [['aAssistantName', 'assistantName'], ['aUserName', 'userName']]) {
+  $(id).value = appearance[key] || '';
+  $(id).oninput = e => {
+    appearance[key] = e.target.value.trim();
+    localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance));
+  };
+}
+$('aUserAvatar').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    appearance.userAvatar = reader.result;
+    try { localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance)); }
+    catch { alert('Avatar too large for browser storage; use a smaller gif.'); return; }
+    if (currentId !== null) openChat(currentId);
+  };
+  reader.readAsDataURL(file);
+};
 $('aAvatar').onchange = e => {
   const file = e.target.files[0];
   if (!file) return;
@@ -701,17 +720,18 @@ function addMsg(role, text, opts) {
   row.className = 'msgRow ' + role;
   row._raw = text;
   const av = document.createElement('div'); av.className = 'avatar';
-  if (role !== 'user') {
+  const avatarSrc = role === 'user' ? appearance.userAvatar : (appearance.avatar || '/avatar.gif');
+  if (avatarSrc) {
     const im = document.createElement('img');
-    im.src = appearance.avatar || '/avatar.gif'; // default avatar, upload overrides
+    im.src = avatarSrc;
     im.alt = '';
     av.appendChild(im);
   } else {
-    av.innerHTML = role === 'user' ? I.user : I.mountain;
+    av.innerHTML = I.user;
   }
   const main = document.createElement('div'); main.className = 'msgMain';
   const head = document.createElement('div'); head.className = 'msgHead';
-  head.textContent = role === 'user' ? 'You' : ($('model').value.trim() || 'Assistant');
+  head.textContent = role === 'user' ? (appearance.userName || 'You') : (appearance.assistantName || $('model').value.trim() || 'Assistant');
   const body = document.createElement('div'); body.className = 'msgBody';
   body.innerHTML = mdToHtml(text);
   if (opts.img) { const im = document.createElement('img'); im.className = 'att'; im.src = opts.img; body.appendChild(im); }
