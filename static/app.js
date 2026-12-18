@@ -1361,8 +1361,8 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
           addRegen(row);
           row._raw = out;
           pushAssistant(out, reasoning, meta.textContent, streamChatId);
-          maybeAutoPreview(out); // full artifacts open the panel by themselves
-          if (voice.autoRead && out) speakText(out);
+          if (streamChatId === currentId) maybeAutoPreview(out); // not while in another chat
+          if (voice.autoRead && out && streamChatId === currentId) speakText(out);
           });
         } else if (curEvent === 'error') {
           gotError = true;
@@ -1409,7 +1409,11 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
   } finally {
     setStreaming(false);
     aborter = null;
-    if (streamChatId === currentId) syncMessageIds(); // ids for rows just created
+    if (streamChatId === currentId && !row.isConnected) {
+      // Switched away and back mid-generation: the streaming row was
+      // re-rendered away, so reload the chat to show the finished reply.
+      await openChat(currentId);
+    } else if (streamChatId === currentId) syncMessageIds(); // ids for rows just created
     refreshList(); // background-finished chat may have a new title/order
     $('input').focus();
   }
