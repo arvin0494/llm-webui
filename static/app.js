@@ -332,6 +332,7 @@ async function openSettings() {
   $('sBaseUrl').focus();
 }
 function closeSettings() { $('overlay').hidden = true; }
+$('settingsBtn').addEventListener('click', loadStats);
 $('settingsBtn').onclick = openSettings;
 $('closeModal').onclick = closeSettings;
 $('overlay').addEventListener('click', e => { if (e.target === $('overlay')) closeSettings(); });
@@ -1243,7 +1244,7 @@ function pushAssistant(content, reasoning, meta) {
   updateCtxMeter();
 }
 
-async function streamCompletion(userText, regenerate, attachmentIds, continueGen) {
+async function streamCompletion(userText, regenerate, attachmentIds, continueGen, modelOverride) {
   const row = addMsg('assistant', '');
   const body = row.querySelector('.msgBody');
   const think = document.createElement('details'); think.className = 'think';
@@ -1271,7 +1272,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
@@ -1674,3 +1675,49 @@ refreshList().then(() => {
 refreshWelcome();
 autosize();
 $('input').focus();
+// --- prompt library (per browser) -------------------------------------------
+function loadPrompts() {
+  try { return JSON.parse(localStorage.getItem('llmwebui-prompts') || '[]'); } catch { return []; }
+}
+function renderPrompts() {
+  const sel = $('promptLib');
+  sel.innerHTML = '<option value="">Prompts…</option>';
+  loadPrompts().forEach((p, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = p.slice(0, 40);
+    sel.appendChild(o);
+  });
+}
+$('promptLib').onchange = e => {
+  const p = loadPrompts()[Number(e.target.value)];
+  if (p) { $('input').value = p; autosize(); $('input').focus(); }
+  e.target.value = '';
+};
+$('savePrompt').onclick = () => {
+  const text = $('input').value.trim();
+  if (!text) return;
+  const prompts = loadPrompts();
+  if (!prompts.includes(text)) prompts.unshift(text);
+  localStorage.setItem('llmwebui-prompts', JSON.stringify(prompts.slice(0, 50)));
+  renderPrompts();
+};
+renderPrompts();
+
+// --- compare: same prompt, second model, sequential -------------------------
+$('compareBtn').onclick = async () => {
+  const text = $('input').value.trim();
+  if (!text || aborter) return;
+  const second = prompt('Second model name:');
+  if (!second) return;
+  await send();
+  await streamCompletion(text, true, [], false, second.trim());
+};
+
+// --- stats in Settings -> Data ----------------------------------------------
+async function loadStats() {
+  try {
+    const s = await api('GET', '/api/stats');
+    $('statsLine').textContent = `${s.chats} chats · ${s.messages} messages · ~${s.approx_tokens.toLocaleString()} tokens stored`;
+  } catch { /* stats are decorative */ }
+}

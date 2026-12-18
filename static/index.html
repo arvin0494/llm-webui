@@ -61,6 +61,9 @@
         <div class="cRow">
           <button id="attach" class="iconBtn" title="Attach image or video" aria-label="Attach"></button>
           <button id="micBtn" class="iconBtn" title="Voice input" aria-label="Voice input"></button>
+          <select id="promptLib" title="Saved prompts"><option value="">Prompts…</option></select>
+          <button id="savePrompt" class="toolToggle" title="Save current input as a prompt">Save prompt</button>
+          <button id="compareBtn" class="toolToggle" title="Send to two models">Compare</button>
           <button id="webSearchToggle" class="toolToggle" title="Web search (SearXNG)" aria-pressed="false" hidden>Web search</button>
           <input type="file" id="file" accept="image/*,video/*" multiple hidden>
           <div class="spacer"></div>
@@ -198,6 +201,7 @@
         <button id="importChats" class="ghostBtn">Import chats…</button>
         <input type="file" id="importFile" accept=".json,application/json" hidden>
       </div>
+      <div id="statsLine" class="memStatus"></div>
       <div id="dataStatus" class="memStatus"></div>
       <button id="deleteAll" class="dangerBtn">Delete all chats</button>
     </details>

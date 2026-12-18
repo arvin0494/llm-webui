@@ -265,6 +265,14 @@ impl Db {
     /// LIKE). Empty q matches everything. `archived` selects the set to list —
     /// active chats by default, the archive only with the flag. Pinned chats
     /// first, then newest activity first.
+    pub fn stats(&self) -> rusqlite::Result<(i64, i64, i64)> {
+        let conn = self.lock();
+        let chats: i64 = conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
+        let messages: i64 = conn.query_row("SELECT COUNT(*) FROM messages WHERE is_active = 1", [], |r| r.get(0))?;
+        let chars: i64 = conn.query_row("SELECT COALESCE(SUM(LENGTH(content)),0) FROM messages WHERE is_active = 1", [], |r| r.get(0))?;
+        Ok((chats, messages, chars))
+    }
+
     pub fn list_chats(&self, q: &str, archived: bool) -> rusqlite::Result<Vec<ChatRow>> {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));

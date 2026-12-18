@@ -53,6 +53,15 @@ fn norm_prompt(raw: Option<&str>) -> Option<String> {
     }
 }
 
+pub async fn stats(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (chats, messages, chars) = state.db.stats()?;
+    Ok(Json(serde_json::json!({
+        "chats": chats, "messages": messages, "approx_tokens": chars / 4,
+    })))
+}
+
 pub async fn list_chats(
     State(state): State<AppState>,
     Query(params): Query<ListQuery>,

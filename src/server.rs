@@ -9,9 +9,7 @@ use axum::{
     Router,
 };
 
-use crate::api::{
-    backup, chats, completions, memories, settings, status, tools, transcribe, uploads,
-};
+use crate::api::{backup, chats, completions, memories, settings, status, tools, transcribe, uploads};
 use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
@@ -73,6 +71,7 @@ pub fn build_router(state: AppState) -> Router {
         // the auth middleware exempts the /login path itself.
         .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/api/chats", get(chats::list_chats).post(chats::create_chat))
+        .route("/api/stats", get(chats::stats))
         // axum 0.8 capture syntax is {id} — the old :id form panics at router build.
         .route(
             "/api/chats/{id}",
