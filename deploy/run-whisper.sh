@@ -29,7 +29,7 @@ fi
 
 if ! command -v whisper-server >/dev/null 2>&1; then
   echo "Installing whisper.cpp ..."
-  if ! install_pkg whisper-cpp 2>/dev/null && ! command -v whisper-server >/dev/null 2>&1; then
+  if ! install_pkg whisper-cpp && ! command -v whisper-server >/dev/null 2>&1; then
     # No package on this distro (e.g. Debian/Ubuntu): build from source.
     echo "No whisper-cpp package here; building from source ..."
     src="$HOME/.local/src/whisper.cpp"
