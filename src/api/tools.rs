@@ -356,11 +356,51 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
         Ok(t) => t,
         Err(e) => return ToolOutput::text_only(format!("error: reading page failed: {e}")),
     };
+    // YouTube watch pages carry no transcript in the HTML text, but the
+    // player JSON lists caption tracks; fetch the first track so the
+    // model gets the spoken content, not just the title.
+    if current.host_str().is_some_and(|h| h.ends_with("youtube.com") || h == "youtu.be") {
+        if let Some(track) = caption_track_url(&text) {
+            if let Ok(r) = client
+                .get(&track)
+                .header(reqwest::header::USER_AGENT, BROWSER_UA)
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    if let Ok(xml) = r.text().await {
+                        let transcript = strip_html(&xml);
+                        if !transcript.is_empty() {
+                            return ToolOutput::text_only(cap_chars(
+                                format!("YouTube transcript:\n{transcript}"),
+                                FETCH_CAP * 2,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let stripped = strip_html(&text);
     if stripped.is_empty() {
         return ToolOutput::text_only("error: page had no readable text".into());
     }
     ToolOutput::text_only(cap_chars(stripped, FETCH_CAP))
+}
+
+
+/// First caption track URL from a YouTube watch page's player JSON.
+fn caption_track_url(html: &str) -> Option<String> {
+    let at = html.find("\"captionTracks\"")?;
+    let rest = &html[at..];
+    let key = "\"baseUrl\":\"";
+    let start = rest.find(key)? + key.len();
+    let end = rest[start..].find('"')? + start;
+    Some(
+        rest[start..end]
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&"),
+    )
 }
 
 /// Scheme + host + effective port: one exact origin, used to decide whether
