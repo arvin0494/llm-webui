@@ -3,12 +3,7 @@
 // /audio/transcriptions endpoint (the model server itself when it
 // supports it, or a whisper server via [voice] stt_url). Browser speech
 // recognition is not used — Chromium builds block that service.
-use axum::{
-    body::Bytes,
-    extract::State,
-    http::HeaderMap,
-    Json,
-};
+use axum::{body::Bytes, extract::State, http::HeaderMap, Json};
 
 use crate::error::AppError;
 use crate::server::AppState;

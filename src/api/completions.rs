@@ -734,14 +734,14 @@ pub async fn completions(
                         .as_deref()
                         .map_or(0, |s| s.chars().count() / 4)
             }) + fresh
-                    .as_ref()
-                    .and_then(|d| d.chat.system_prompt.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&global_system)
-                    .chars()
-                    .count()
-                    / 4
+                .as_ref()
+                .and_then(|d| d.chat.system_prompt.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&global_system)
+                .chars()
+                .count()
+                / 4
                 + attach_rows.len() * 1000;
             if est as u64 * 10 > limit * 7 {
                 if let Err(e) = chats::run_compaction(&state, id).await {
@@ -938,7 +938,7 @@ pub async fn completions(
         phase: Phase::Streaming,
         usage_tokens: 0,
         decode_acc: 0.0,
-        strip_usage: strip_usage,
+        strip_usage,
         gen_chars: 0,
         start,
         first_token: None,

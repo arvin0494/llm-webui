@@ -9,7 +9,9 @@ use axum::{
     Router,
 };
 
-use crate::api::{backup, chats, completions, memories, settings, status, tools, transcribe, uploads};
+use crate::api::{
+    backup, chats, completions, memories, settings, status, tools, transcribe, uploads,
+};
 use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
