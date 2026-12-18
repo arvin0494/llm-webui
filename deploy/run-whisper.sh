@@ -60,7 +60,13 @@ if [ "$backend" != "cpu" ] || ! command -v whisper-server >/dev/null 2>&1; then
       *)      gpu_flag="" ;;
     esac
     cmake -S "$src" -B "$src/build-$backend" -DCMAKE_BUILD_TYPE=Release $gpu_flag
-    cmake --build "$src/build-$backend" -j --target whisper-server
+    # Parallel jobs = physical cores (not SMT threads); fallback threads-1.
+    jobs=$(lscpu -p=CORE 2>/dev/null | grep -v '^#' | sort -u | wc -l)
+    if [ "$jobs" -lt 1 ] 2>/dev/null; then
+      jobs=$(( $(nproc 2>/dev/null || echo 2) - 1 ))
+      [ "$jobs" -lt 1 ] && jobs=1
+    fi
+    cmake --build "$src/build-$backend" -j "$jobs" --target whisper-server
     mkdir -p "$HOME/.local/bin"
     cp "$src/build-$backend/bin/whisper-server" "$HOME/.local/bin/whisper-server-$backend"
     PATH="$HOME/.local/bin:$PATH"
