@@ -176,6 +176,11 @@ for (const [id, key] of [['aAssistantName', 'assistantName'], ['aUserName', 'use
   $(id).oninput = e => {
     appearance[key] = e.target.value.trim();
     localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance));
+    // Live-update headers already on screen.
+    const role = key === 'userName' ? 'user' : 'assistant';
+    document.querySelectorAll('.msgRow.' + role + ' .msgHead').forEach(h => {
+      h.textContent = appearance[key] || (role === 'user' ? 'You' : ($('model').value.trim() || 'Assistant'));
+    });
   };
 }
 $('aUserAvatar').onchange = e => {

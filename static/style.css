@@ -278,4 +278,4 @@ figure.code figcaption.codeFoot { border-bottom:0; border-top:1px solid var(--li
 
 .avatar img, .brandAvatar { cursor:zoom-in; }
 .avatarLightbox { position:fixed; inset:0; background:rgba(0,0,0,.75); display:flex; align-items:center; justify-content:center; z-index:100; cursor:zoom-out; }
-.avatarLightbox img { width:min(70vmin,480px); height:min(70vmin,480px); object-fit:cover; border-radius:16px; }
+.avatarLightbox img { width:min(70vmin,320px); height:min(70vmin,320px); object-fit:cover; border-radius:16px; }
