@@ -1509,17 +1509,19 @@ function maybeAutoPreview(text) {
 
 // --- voice: dictation + read aloud (browser APIs, no server) -------------------
 const VOICE_KEY = 'llmwebui-voice';
-let voice = { lang: 'fil-PH', autoRead: false, autoGain: true, noiseSup: false };
+let voice = { lang: 'fil-PH', autoRead: false, autoGain: true, noiseSup: false, silenceDelay: 2 };
 try { voice = { ...voice, ...JSON.parse(localStorage.getItem(VOICE_KEY) || '{}') }; } catch {}
 function saveVoice() { try { localStorage.setItem(VOICE_KEY, JSON.stringify(voice)); } catch {} }
 $('vLang').value = voice.lang;
 $('vAutoRead').checked = !!voice.autoRead;
 $('vAutoGain').checked = voice.autoGain !== false;
 $('vNoiseSup').checked = !!voice.noiseSup;
+$('vSilenceDelay').value = voice.silenceDelay ?? 2;
 $('vLang').onchange = e => { voice.lang = e.target.value; saveVoice(); };
 $('vAutoRead').onchange = e => { voice.autoRead = e.target.checked; saveVoice(); };
 $('vAutoGain').onchange = e => { voice.autoGain = e.target.checked; saveVoice(); };
 $('vNoiseSup').onchange = e => { voice.noiseSup = e.target.checked; saveVoice(); };
+$('vSilenceDelay').onchange = e => { voice.silenceDelay = Math.max(0, parseFloat(e.target.value) || 0); saveVoice(); };
 
 function speakText(raw) {
   if (!('speechSynthesis' in window)) { alert('This browser has no speech synthesis.'); return; }
@@ -1602,6 +1604,31 @@ $('micBtn').onclick = async () => {
   };
   tick();
   recTimer = setInterval(tick, 500);
+  const delay = voice.silenceDelay ?? 2;
+  if (delay > 0) {
+    const ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Uint8Array(analyser.fftSize);
+    let heardSpeech = false;
+    let quietSince = null;
+    const watch = setInterval(() => {
+      if (!recorder) { clearInterval(watch); ctx.close(); return; }
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) { const d = (v - 128) / 128; sum += d * d; }
+      const rms = Math.sqrt(sum / buf.length);
+      if (rms > 0.02) { heardSpeech = true; quietSince = null; }
+      else if (heardSpeech) {
+        if (quietSince === null) quietSince = Date.now();
+        else if (Date.now() - quietSince >= delay * 1000) {
+          clearInterval(watch);
+          ctx.close();
+          if (recorder) recorder.stop();
+        }
+      }
+    }, 100);
+  }
 };
 
 // --- shortcuts ---------------------------------------------------------------------
