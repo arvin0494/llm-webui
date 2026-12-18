@@ -1578,6 +1578,26 @@ $('vAutoGain').checked = voice.autoGain !== false;
 $('vNoiseSup').checked = !!voice.noiseSup;
 $('vSilenceDelay').value = voice.silenceDelay ?? 2;
 $('vLang').onchange = e => { voice.lang = e.target.value; saveVoice(); };
+function renderVoices() {
+  const sel = $('vVoice');
+  sel.innerHTML = '<option value="">Auto (by language)</option>';
+  for (const v of speechSynthesis.getVoices()) {
+    const o = document.createElement('option');
+    o.value = v.name;
+    o.textContent = v.name + ' (' + v.lang + ')';
+    sel.appendChild(o);
+  }
+  sel.value = voice.voiceName || '';
+}
+if ('speechSynthesis' in window) {
+  renderVoices();
+  speechSynthesis.onvoiceschanged = renderVoices;
+}
+$('vVoice').onchange = e => { voice.voiceName = e.target.value; saveVoice(); speakText('Hello, ito ang boses ko.'); };
+$('vRate').value = voice.rate ?? 1;
+$('vPitch').value = voice.pitch ?? 1;
+$('vRate').onchange = e => { voice.rate = parseFloat(e.target.value); saveVoice(); };
+$('vPitch').onchange = e => { voice.pitch = parseFloat(e.target.value); saveVoice(); };
 $('vAutoRead').onchange = e => { voice.autoRead = e.target.checked; saveVoice(); };
 $('vAutoGain').onchange = e => { voice.autoGain = e.target.checked; saveVoice(); };
 $('vNoiseSup').onchange = e => { voice.noiseSup = e.target.checked; saveVoice(); };
@@ -1599,9 +1619,12 @@ function speakText(raw) {
   for (const part of text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text]) {
     const u = new SpeechSynthesisUtterance(part.trim());
     u.lang = voice.lang;
-    const v = speechSynthesis.getVoices().find(x => x.lang === voice.lang)
+    const v = speechSynthesis.getVoices().find(x => x.name === voice.voiceName)
+      || speechSynthesis.getVoices().find(x => x.lang === voice.lang)
       || speechSynthesis.getVoices().find(x => x.lang.startsWith(voice.lang.slice(0, 2)));
     if (v) u.voice = v;
+    u.rate = voice.rate ?? 1;
+    u.pitch = voice.pitch ?? 1;
     speechSynthesis.speak(u);
   }
 }
