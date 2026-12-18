@@ -1544,6 +1544,7 @@ function speakText(raw) {
 // Chromium builds, so audio goes to our backend, which forwards it to
 // the model server's /audio/transcriptions (or [voice] stt_url).
 let recorder = null;
+let recTimer = null;
 $('micBtn').onclick = async () => {
   if (recorder) { recorder.stop(); return; }
   let stream;
@@ -1559,8 +1560,10 @@ $('micBtn').onclick = async () => {
   recorder.onstop = async () => {
     const type = recorder.mimeType || 'audio/webm';
     recorder = null;
+    clearInterval(recTimer);
     stream.getTracks().forEach(tr => tr.stop());
     $('micBtn').classList.remove('recording');
+    $('micBtn').title = 'Transcribing…';
     try {
       const r = await fetch('/api/transcribe', {
         method: 'POST',
@@ -1577,10 +1580,20 @@ $('micBtn').onclick = async () => {
     } catch (e) {
       alert('Transcription failed: ' + e.message);
     }
+    $('micBtn').title = 'Voice input';
+    $('input').placeholder = 'Message…';
     $('input').focus();
   };
   recorder.start();
   $('micBtn').classList.add('recording');
+  const t0 = Date.now();
+  const tick = () => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    $('micBtn').title = `Recording ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} — click to stop`;
+    $('input').placeholder = `Recording ${s}s… click mic to stop`;
+  };
+  tick();
+  recTimer = setInterval(tick, 500);
 };
 
 // --- shortcuts ---------------------------------------------------------------------
