@@ -1111,9 +1111,7 @@ $('deleteAll').onclick = async () => {
 // --- attachments: upload on pick, keep staged until the next send ----------
 let staged = []; // [{ id, kind, url, name }]
 $('attach').onclick = () => $('file').click();
-$('file').onchange = async () => {
-  const files = [...$('file').files];
-  $('file').value = '';
+async function stageFiles(files) {
   for (const f of files) {
     const form = new FormData();
     form.append('file', f);
@@ -1125,7 +1123,20 @@ $('file').onchange = async () => {
     }
   }
   renderPreview();
+}
+$('file').onchange = () => {
+  const files = [...$('file').files];
+  $('file').value = '';
+  stageFiles(files);
 };
+// Paste an image/video straight into the chat (Ctrl+V screenshot etc.).
+document.addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])]
+    .filter(f => f.type.startsWith('image/') || f.type.startsWith('video/'));
+  if (!files.length) return;
+  e.preventDefault();
+  stageFiles(files);
+});
 $('clearImg').onclick = () => { staged = []; renderPreview(); };
 
 function renderPreview() {
