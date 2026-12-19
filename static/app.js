@@ -332,7 +332,10 @@ async function probeStatus() {
   const dot = $('statusDot');
   dot.className = 'dot busy';
   try {
-    const st = await api('GET', '/api/status');
+    const conn = typeof activeConnection === 'function' ? activeConnection() : null;
+    const st = conn
+      ? await api('POST', '/api/status', { base_url: conn.url, api_key: conn.key })
+      : await api('GET', '/api/status');
     const models = st.models || [];
     const cur = $('model').value.trim();
     const sel = $('model');
@@ -1893,6 +1896,16 @@ function renderConnections() {
     del.onclick = () => {
       localStorage.setItem('llmwebui-connections', JSON.stringify(loadConnections().filter(x => x.name !== c.name)));
       renderConnections();
+$('connection').value = localStorage.getItem('llmwebui-active-connection') || '';
+$('connection').onchange = e => {
+  localStorage.setItem('llmwebui-active-connection', e.target.value);
+  probeStatus();
+};
+$('model').addEventListener('change', e => {
+  const saved = JSON.parse(localStorage.getItem('llmwebui-connection-models') || '{}');
+  saved[$('connection').value] = e.target.value;
+  localStorage.setItem('llmwebui-connection-models', JSON.stringify(saved));
+});
     };
     row.append(label, del);
     list.appendChild(row);

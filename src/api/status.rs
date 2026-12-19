@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use axum::{extract::State, Json};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::server::AppState;
 
