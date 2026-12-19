@@ -21,7 +21,7 @@ binary.
   Settings → Data, attachments included as base64 — import always creates
   new chats, never overwrites
 - Real markdown (vendored marked + DOMPurify, no CDN): tables, code blocks
-  with Copy, and an artifacts-style right-hand preview panel for HTML/MD/text
+  with Preview/Copy/Save, and an artifacts-style right-hand preview panel for HTML/MD/text
   (auto-opens for complete artifacts; sandboxed iframe, Esc/× closes)
 - Image/video attachments (latest turn sent to the model; older ones become
   placeholders), Range-capable attachment serving for video seeking
@@ -36,6 +36,19 @@ binary.
   Claude-like serif/Fira Code), size, weight, UI scale, and the default
   thinking-collapse state (off) — instant, no Save
 - Settings sections collapse (only Connection starts open)
+- Continue generation (▶ beside regenerate) appends to the last reply;
+  generation keeps running in the background when switching chats/tabs
+- Prompt library in Settings (copy/use/edit/delete, per browser), stats in
+  Settings → Data, memory search/filter
+- Code blocks: Preview/Copy/Save buttons top and bottom (Save downloads the
+  block with an extension from its language); long HTML auto-opens preview
+- Paste image/video straight into the chat (Ctrl+V)
+- Multiple model APIs: Settings → Connections → Add connection (name, base
+  URL, API key, per browser), picked in the header; Default = server config
+- Custom identity per browser: app name, assistant/user names, assistant and
+  user avatars (image/GIF upload; bundled default GIFs), click an avatar or
+  the brand logo to enlarge
+- Read-aloud voice picker with speed/pitch (Settings → Voice)
 
 ## Build
 

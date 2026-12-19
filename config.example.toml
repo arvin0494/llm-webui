@@ -29,6 +29,9 @@ context_limit = 200000 # token window for the composer's estimate meter; 0 hides
 # instance must have the json format enabled (search.formats in settings.yml).
 # When SearXNG runs on another computer, use its LAN IP here.
 searxng_url = ""   # e.g. "http://localhost:8888"
+# Context7 API key for the docs_search tool (free at context7.com/dashboard).
+# Env: LLMWEBUI_CONTEXT7_KEY.
+context7_api_key = ""
 
 [memory]
 # After each turn, ask the model (in the background) for new durable facts
@@ -41,3 +44,10 @@ auto_extract = false
 # passes 70% of context_limit. Off by default; Settings has a checkbox.
 # Manual compaction is always available from the header button.
 auto = false
+
+[voice]
+# Transcription server for voice input (OpenAI-compatible
+# /audio/transcriptions). Empty = the model server. For a local whisper.cpp
+# server use deploy/run-whisper.sh (Linux/macOS) or deploy/run-whisper.ps1
+# (Windows), then set this to "http://127.0.0.1:9180/v1".
+stt_url = ""
