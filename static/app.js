@@ -1354,7 +1354,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, attachment_ids: attachmentIds || [], web_search: webSearchOn }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
@@ -1868,3 +1868,46 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelector('.avatarLightbox')?.remove();
 });
+
+// --- connections (Add Connection profiles, per browser) ---------------------
+function loadConnections() {
+  try { return JSON.parse(localStorage.getItem('llmwebui-connections') || '[]'); } catch { return []; }
+}
+function activeConnection() {
+  const name = $('connection').value;
+  return loadConnections().find(c => c.name === name) || null;
+}
+function renderConnections() {
+  const sel = $('connection');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">Default connection</option>';
+  const list = $('connList');
+  list.innerHTML = '';
+  for (const c of loadConnections()) {
+    const o = document.createElement('option');
+    o.value = c.name; o.textContent = c.name;
+    sel.appendChild(o);
+    const row = document.createElement('div'); row.className = 'field row';
+    const label = document.createElement('span'); label.textContent = c.name + ' — ' + c.url;
+    const del = document.createElement('button'); del.className = 'dangerBtn'; del.textContent = 'Delete';
+    del.onclick = () => {
+      localStorage.setItem('llmwebui-connections', JSON.stringify(loadConnections().filter(x => x.name !== c.name)));
+      renderConnections();
+    };
+    row.append(label, del);
+    list.appendChild(row);
+  }
+  sel.value = current;
+}
+$('addConn').onclick = () => {
+  const name = $('connName').value.trim();
+  const url = $('connUrl').value.trim().replace(/\/$/, '');
+  if (!name || !url) return;
+  const all = loadConnections().filter(c => c.name !== name);
+  all.push({ name, url, key: $('connKey').value });
+  localStorage.setItem('llmwebui-connections', JSON.stringify(all));
+  $('connName').value = $('connUrl').value = $('connKey').value = '';
+  renderConnections();
+  $('connection').value = name;
+};
+renderConnections();

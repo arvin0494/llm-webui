@@ -27,6 +27,7 @@
            typed value (other models vanish after a pick) and attracts
            browser autofill popups (Firefox Relay's email-alias offer).
            A select always lists every model and is never an email field. -->
+      <select id="connection" aria-label="Connection"><option value="">Default connection</option></select>
       <select id="model" aria-label="Model"><option value="">Model</option></select>
       <span id="chevIcon"></span>
     </div>
@@ -221,6 +222,15 @@
       <div id="promptList"></div>
       <div class="field"><textarea id="newPrompt" rows="3" placeholder="New prompt…"></textarea></div>
       <button id="addPrompt" class="ghostBtn">Add prompt</button>
+    </details>
+    <details class="setSec">
+      <summary>Connections</summary>
+      <p class="note">Extra OpenAI-compatible endpoints, saved in this browser. Pick one in the header; Default uses the server config.</p>
+      <div id="connList"></div>
+      <div class="field"><label for="connName">Name</label><input type="text" id="connName" placeholder="Basalt"></div>
+      <div class="field"><label for="connUrl">Base URL</label><input type="text" id="connUrl" placeholder="http://localhost:9494/v1"></div>
+      <div class="field"><label for="connKey">API key</label><input type="password" id="connKey" placeholder="(optional)"></div>
+      <button id="addConn" class="ghostBtn">Add connection</button>
     </details>
     <details class="setSec">
       <summary>Data</summary>
