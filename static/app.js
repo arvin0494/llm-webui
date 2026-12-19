@@ -1896,16 +1896,6 @@ function renderConnections() {
     del.onclick = () => {
       localStorage.setItem('llmwebui-connections', JSON.stringify(loadConnections().filter(x => x.name !== c.name)));
       renderConnections();
-$('connection').value = localStorage.getItem('llmwebui-active-connection') || '';
-$('connection').onchange = e => {
-  localStorage.setItem('llmwebui-active-connection', e.target.value);
-  probeStatus();
-};
-$('model').addEventListener('change', e => {
-  const saved = JSON.parse(localStorage.getItem('llmwebui-connection-models') || '{}');
-  saved[$('connection').value] = e.target.value;
-  localStorage.setItem('llmwebui-connection-models', JSON.stringify(saved));
-});
     };
     row.append(label, del);
     list.appendChild(row);
@@ -1924,3 +1914,29 @@ $('addConn').onclick = () => {
   $('connection').value = name;
 };
 renderConnections();
+
+// Connection selection persistence: restore the saved active connection
+// (after renderConnections built the options) and remember each connection's
+// last model. The initial probeStatus() fired before the options existed,
+// so re-probe when a non-default connection is active.
+function loadConnectionModels() {
+  try { return JSON.parse(localStorage.getItem('llmwebui-connection-models') || '{}'); } catch { return {}; }
+}
+$('connection').value = localStorage.getItem('llmwebui-active-connection') || '';
+$('connection').onchange = e => {
+  localStorage.setItem('llmwebui-active-connection', e.target.value);
+  const m = loadConnectionModels()[e.target.value];
+  if (m) setModel(m);
+  probeStatus();
+};
+$('model').addEventListener('change', e => {
+  const saved = loadConnectionModels();
+  saved[$('connection').value] = e.target.value;
+  localStorage.setItem('llmwebui-connection-models', JSON.stringify(saved));
+});
+if ($('connection').value) {
+  probeStatus().then(() => {
+    const m = loadConnectionModels()[$('connection').value];
+    if (m) setModel(m);
+  });
+}
