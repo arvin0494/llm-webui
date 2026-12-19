@@ -461,25 +461,38 @@ async fn fetch_url(searxng_url: &str, raw: &str) -> ToolOutput {
     // YouTube watch pages carry no transcript in the HTML text, but the
     // player JSON lists caption tracks; fetch the first track so the
     // model gets the spoken content, not just the title.
-    if current
-        .host_str()
-        .is_some_and(|h| h.ends_with("youtube.com") || h == "youtu.be")
-    {
+    let is_youtube = current.host_str().is_some_and(|h| {
+        matches!(
+            h,
+            "youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtu.be"
+        )
+    });
+    if is_youtube {
         if let Some(track) = caption_track_url(&text) {
-            if let Ok(r) = client
-                .get(&track)
-                .header(reqwest::header::USER_AGENT, BROWSER_UA)
-                .send()
-                .await
-            {
-                if r.status().is_success() {
-                    if let Ok(xml) = r.text().await {
-                        let transcript = strip_html(&xml);
-                        if !transcript.is_empty() {
-                            return ToolOutput::text_only(cap_chars(
-                                format!("YouTube transcript:\n{transcript}"),
-                                FETCH_CAP * 2,
-                            ));
+            // The track URL comes from page content: re-check it like any
+            // other fetch target — a crafted page could point it inward.
+            let track_safe = match reqwest::Url::parse(&track) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") => {
+                    check_public_host(&u).await.is_ok()
+                }
+                _ => false,
+            };
+            if track_safe {
+                if let Ok(r) = client
+                    .get(&track)
+                    .header(reqwest::header::USER_AGENT, BROWSER_UA)
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() {
+                        if let Ok(xml) = r.text().await {
+                            let transcript = strip_html(&xml);
+                            if !transcript.is_empty() {
+                                return ToolOutput::text_only(cap_chars(
+                                    format!("YouTube transcript:\n{transcript}"),
+                                    FETCH_CAP * 2,
+                                ));
+                            }
                         }
                     }
                 }

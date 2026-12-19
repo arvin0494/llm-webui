@@ -261,10 +261,8 @@ impl Db {
         self.conn.lock().expect("db mutex poisoned")
     }
 
-    /// Sidebar list: matches chat title OR any message content (case-insensitive
-    /// LIKE). Empty q matches everything. `archived` selects the set to list —
-    /// active chats by default, the archive only with the flag. Pinned chats
-    /// first, then newest activity first.
+    /// Corpus counters for the Settings stats line: chats, active messages,
+    /// and total content characters.
     pub fn stats(&self) -> rusqlite::Result<(i64, i64, i64)> {
         let conn = self.lock();
         let chats: i64 = conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
@@ -281,6 +279,10 @@ impl Db {
         Ok((chats, messages, chars))
     }
 
+    /// Sidebar list: matches chat title OR any message content (case-insensitive
+    /// LIKE). Empty q matches everything. `archived` selects the set to list —
+    /// active chats by default, the archive only with the flag. Pinned chats
+    /// first, then newest activity first.
     pub fn list_chats(&self, q: &str, archived: bool) -> rusqlite::Result<Vec<ChatRow>> {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));
@@ -639,7 +641,6 @@ impl Db {
         Ok(Some((new_chat, copies)))
     }
 
-    /// Append a message; reasoning/meta stay NULL unless provided.
     /// Append generated text to an existing message (continue generation).
     pub fn append_to_message(&self, id: i64, extra: &str, meta: &str) -> rusqlite::Result<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
@@ -650,6 +651,7 @@ impl Db {
         Ok(())
     }
 
+    /// Append a message; reasoning/meta stay NULL unless provided.
     pub fn add_message(
         &self,
         chat_id: i64,

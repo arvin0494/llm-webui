@@ -175,7 +175,6 @@ struct Relay {
     /// Variant root for regenerate streams: the new assistant row is stored
     /// as an alternative version of this row's id. None = normal turn.
     variant_of: Option<i64>,
-    append_to: Option<i64>,
     /// Upstream history, grown with assistant tool_calls + tool results.
     messages: Vec<Value>,
     tool_calls: Vec<ToolCallAcc>,
@@ -373,8 +372,19 @@ impl Relay {
             let detail = tools::detail(&call.name, &args);
             self.queue
                 .push_back(tool_event(&call.name, &detail, "running", &[]));
-            let output = tools::execute(&self.http, &self.searxng_url, &self.context7_key, &call.name, &args).await;
-            let status = if output.text.starts_with("error:") { "error" } else { "done" };
+            let output = tools::execute(
+                &self.http,
+                &self.searxng_url,
+                &self.context7_key,
+                &call.name,
+                &args,
+            )
+            .await;
+            let status = if output.text.starts_with("error:") {
+                "error"
+            } else {
+                "done"
+            };
             self.queue
                 .push_back(tool_event(&call.name, &detail, status, &output.images));
             let result = output.text;
@@ -488,7 +498,6 @@ impl Relay {
                     &meta,
                     self.variant_of,
                     self.append_to,
-            self.append_to,
                 ) {
                     tracing::warn!("failed to persist assistant message: {e}");
                 }
@@ -533,7 +542,6 @@ impl Relay {
                     "Interrupted",
                     self.variant_of,
                     self.append_to,
-            self.append_to,
                 ) {
                     tracing::warn!("failed to persist interrupted partial: {e}");
                 }
@@ -620,8 +628,17 @@ pub async fn completions(
     let regenerate = body.regenerate.unwrap_or(false);
     let continue_generation = body.continue_generation;
     // Attachment-only turns are legal; a bare empty message is not.
-    if !regenerate && !continue_generation && body.text.trim().is_empty() && body.attachment_ids.is_empty() {
+    if !regenerate
+        && !continue_generation
+        && body.text.trim().is_empty()
+        && body.attachment_ids.is_empty()
+    {
         return Err(AppError::BadRequest("message text is empty".into()));
+    }
+    if continue_generation && !body.attachment_ids.is_empty() {
+        return Err(AppError::BadRequest(
+            "continue generation does not accept attachments".into(),
+        ));
     }
 
     // Validate the staged uploads: every id must exist and be unlinked.
@@ -685,7 +702,9 @@ pub async fn completions(
     };
     if continue_generation {
         if append_to.is_none() {
-            return Err(AppError::BadRequest("no assistant message to continue".into()));
+            return Err(AppError::BadRequest(
+                "no assistant message to continue".into(),
+            ));
         }
         variant_of = None;
     } else if regenerate {
@@ -749,8 +768,16 @@ pub async fn completions(
             cfg.memory_auto_extract,
         )
     };
-    let (base_url, api_key) = match body.base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        Some(u) => (u.trim_end_matches('/').to_string(), body.api_key.clone().unwrap_or_default()),
+    let (base_url, api_key) = match body
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        Some(u) => (
+            u.trim_end_matches('/').to_string(),
+            body.api_key.clone().unwrap_or_default(),
+        ),
         None => (base_url, api_key),
     };
 
@@ -1018,7 +1045,6 @@ pub async fn completions(
             partial,
             variant_of,
             append_to,
-        append_to,
         },
     };
     let stream = unfold(relay, |mut r| async move {
