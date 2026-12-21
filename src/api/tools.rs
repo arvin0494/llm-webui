@@ -91,6 +91,33 @@ pub fn definitions() -> Value {
                     "required": ["host", "port"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "description": "List files in the user's configured local repo folder (relative paths). Use before read_file to find the right file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Subfolder relative to repo root; empty = root" }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read one text file from the user's configured local repo folder by relative path.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative path, e.g. inventory/views.py" }
+                    },
+                    "required": ["path"]
+                }
+            }
         }
     ])
 }
@@ -110,6 +137,7 @@ pub fn detail(name: &str, args: &Value) -> String {
         )
         .trim()
         .to_string(),
+        "list_files" | "read_file" => args.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
         "lan_scan" => args.get("prefix").and_then(Value::as_str).unwrap_or("").to_string(),
         "lan_probe" => format!("{}:{}", args.get("host").and_then(Value::as_str).unwrap_or(""), args.get("port").and_then(Value::as_u64).unwrap_or(0)),
         "fetch_url" => args
@@ -143,6 +171,7 @@ pub async fn execute(
     http: &reqwest::Client,
     searxng_url: &str,
     context7_key: &str,
+    repo_path: &str,
     name: &str,
     args: &Value,
 ) -> ToolOutput {
@@ -185,6 +214,14 @@ pub async fn execute(
             let host = args.get("host").and_then(Value::as_str).unwrap_or("").trim();
             let port = args.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
             lan_probe(http, host, port).await
+        }
+        "list_files" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim();
+            list_files(repo_path, path)
+        }
+        "read_file" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim();
+            read_file(repo_path, path)
         }
         other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
@@ -877,5 +914,84 @@ async fn lan_probe(http: &reqwest::Client, host: &str, port: u16) -> ToolOutput 
             ToolOutput::text_only(format!("{url} -> HTTP {status} title: {title}"))
         }
         Err(e) => ToolOutput::text_only(format!("error: {url} unreachable: {e}")),
+    }
+}
+
+
+const SKIP_DIRS: [&str; 8] = [".git", "__pycache__", "node_modules", "target", ".venv", "venv", "staticfiles", ".idea"];
+
+fn repo_join(repo_path: &str, rel: &str) -> Result<std::path::PathBuf, String> {
+    if repo_path.trim().is_empty() {
+        return Err("error: local repo not configured: set [repo] path in config.toml".into());
+    }
+    let root = std::fs::canonicalize(repo_path.trim())
+        .map_err(|e| format!("error: repo folder not found: {e}"))?;
+    let joined = root.join(rel.trim_start_matches('/'));
+    let canon = std::fs::canonicalize(&joined)
+        .map_err(|e| format!("error: {rel}: {e}"))?;
+    if !canon.starts_with(&root) {
+        return Err("error: path escapes the repo folder".into());
+    }
+    Ok(canon)
+}
+
+fn list_files(repo_path: &str, rel: &str) -> ToolOutput {
+    let dir = match repo_join(repo_path, rel) {
+        Ok(p) => p,
+        Err(e) => return ToolOutput::text_only(e),
+    };
+    let mut out = String::new();
+    let mut count = 0;
+    fn walk(dir: &std::path::Path, root: &std::path::Path, depth: usize, out: &mut String, count: &mut usize) {
+        if depth > 4 || *count >= 400 {
+            return;
+        }
+        let mut entries: Vec<_> = match std::fs::read_dir(dir) {
+            Ok(rd) => rd.flatten().collect(),
+            Err(_) => return,
+        };
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if *count >= 400 {
+                return;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).display();
+            if path.is_dir() {
+                out.push_str(&format!("{rel}/\n"));
+                *count += 1;
+                walk(&path, root, depth + 1, out, count);
+            } else {
+                out.push_str(&format!("{rel}\n"));
+                *count += 1;
+            }
+        }
+    }
+    let root = std::fs::canonicalize(repo_path.trim()).unwrap_or_else(|_| dir.clone());
+    walk(&dir, &root, 0, &mut out, &mut count);
+    if out.is_empty() {
+        out = "(empty)".into();
+    }
+    ToolOutput::text_only(out)
+}
+
+fn read_file(repo_path: &str, rel: &str) -> ToolOutput {
+    if rel.is_empty() {
+        return ToolOutput::text_only("error: read_file needs a path".into());
+    }
+    let path = match repo_join(repo_path, rel) {
+        Ok(p) => p,
+        Err(e) => return ToolOutput::text_only(e),
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let capped: String = text.chars().take(20000).collect();
+            ToolOutput::text_only(capped)
+        }
+        Err(e) => ToolOutput::text_only(format!("error: cannot read {rel}: {e}")),
     }
 }

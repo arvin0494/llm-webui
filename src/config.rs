@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub compact_auto: bool,
     /// Transcription endpoint root; empty = use base_url (the model server).
     pub stt_url: String,
+    /// Local repo folder the list_files/read_file tools may read; empty = off.
+    pub repo_path: String,
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
@@ -67,6 +69,7 @@ impl Default for AppConfig {
             memory_auto_extract: false,
             compact_auto: false,
             stt_url: String::new(),
+            repo_path: String::new(),
             db_path: PathBuf::from("data/app.db"),
             data_dir: PathBuf::from("data"),
             config_path: PathBuf::from("config.toml"),
@@ -98,6 +101,13 @@ struct FileConfig {
     compact: CompactSec,
     #[serde(default)]
     voice: VoiceSec,
+    #[serde(default)]
+    repo: RepoSec,
+}
+
+#[derive(Default, Deserialize)]
+struct RepoSec {
+    path: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -149,6 +159,12 @@ struct OutConfig {
     memory: OutMemory,
     compact: OutCompact,
     voice: OutVoice,
+    repo: OutRepo,
+}
+
+#[derive(Serialize)]
+struct OutRepo {
+    path: String,
 }
 
 #[derive(Serialize)]
@@ -311,6 +327,9 @@ impl AppConfig {
                         if let Some(u) = file.voice.stt_url {
                             cfg.stt_url = u;
                         }
+                        if let Some(p) = file.repo.path {
+                            cfg.repo_path = p;
+                        }
                     }
                     Err(e) => {
                         eprintln!("{} could not be parsed: {e}", cfg.config_path.display());
@@ -415,6 +434,9 @@ impl AppConfig {
             },
             voice: OutVoice {
                 stt_url: self.stt_url.clone(),
+            },
+            repo: OutRepo {
+                path: self.repo_path.clone(),
             },
         };
         let text = toml::to_string_pretty(&out)

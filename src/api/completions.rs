@@ -168,6 +168,7 @@ struct Relay {
     effort: String,
     searxng_url: String,
     context7_key: String,
+    repo_path: String,
     tools_enabled: bool,
     /// Settings toggle snapshotted at stream start: when true, finalize()
     /// spawns the background memory extractor for this turn.
@@ -376,6 +377,7 @@ impl Relay {
                 &self.http,
                 &self.searxng_url,
                 &self.context7_key,
+                &self.repo_path,
                 &call.name,
                 &args,
             )
@@ -750,6 +752,7 @@ pub async fn completions(
         global_system,
         searxng_url,
         context7_key,
+        repo_path,
         memory_auto_extract,
     ) = {
         let cfg = state
@@ -765,6 +768,7 @@ pub async fn completions(
             cfg.system_prompt.clone(),
             cfg.searxng_url.clone(),
             cfg.context7_api_key.clone(),
+            cfg.repo_path.clone(),
             cfg.memory_auto_extract,
         )
     };
@@ -1031,6 +1035,7 @@ pub async fn completions(
         effort,
         searxng_url,
         context7_key,
+        repo_path,
         tools_enabled,
         memory_auto_extract,
         variant_of,

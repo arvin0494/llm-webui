@@ -51,3 +51,8 @@ auto = false
 # server use deploy/run-whisper.sh (Linux/macOS) or deploy/run-whisper.ps1
 # (Windows), then set this to "http://127.0.0.1:9180/v1".
 stt_url = ""
+
+[repo]
+# Local folder the model may browse with list_files/read_file tools
+# (read-only, sandboxed to this folder). Empty = off.
+path = ""   # e.g. "/home/you/Projects/tools_inventory"
