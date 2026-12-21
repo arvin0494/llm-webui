@@ -1357,7 +1357,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: loadFolders() }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: activeFolder ? [activeFolder] : loadFolders() }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
@@ -1954,3 +1954,36 @@ $('addFolder').onclick = () => {
   renderFolders();
 };
 renderFolders();
+
+// --- sidebar project folders: click = new chat scoped to that folder -------
+let activeFolder = localStorage.getItem('llmwebui-active-folder') || '';
+function renderFolderSide() {
+  const list = $('folderSideList');
+  list.innerHTML = '';
+  for (const p of loadFolders()) {
+    const b = document.createElement('button');
+    b.className = 'folderItem' + (p === activeFolder ? ' active' : '');
+    b.textContent = p.split('/').filter(Boolean).pop() || p;
+    b.title = p;
+    b.onclick = () => {
+      activeFolder = p;
+      localStorage.setItem('llmwebui-active-folder', p);
+      renderFolderSide();
+      $('newChat').click();
+    };
+    list.appendChild(b);
+  }
+}
+$('addFolderSide').onclick = () => {
+  const p = prompt('Project folder path (on the server):');
+  if (!p || !p.trim()) return;
+  const all = loadFolders();
+  if (!all.includes(p.trim())) all.push(p.trim());
+  localStorage.setItem('llmwebui-folders', JSON.stringify(all));
+  renderFolders();
+  activeFolder = p.trim();
+  localStorage.setItem('llmwebui-active-folder', activeFolder);
+  renderFolderSide();
+  $('newChat').click();
+};
+renderFolderSide();

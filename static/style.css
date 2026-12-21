@@ -279,3 +279,8 @@ figure.code figcaption.codeFoot { border-bottom:0; border-top:1px solid var(--li
 .avatar img, .brandAvatar { cursor:zoom-in; }
 .avatarLightbox { position:fixed; inset:0; background:rgba(0,0,0,.75); display:flex; align-items:center; justify-content:center; z-index:100; cursor:zoom-out; }
 .avatarLightbox img { width:min(70vmin,320px); height:min(70vmin,320px); object-fit:cover; border-radius:16px; }
+
+.sideSec { padding: 6px 10px; }
+.sideSecHead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; opacity: .7; }
+.folderItem { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.folderItem:hover, .folderItem.active { background: rgba(255,255,255,.08); }
