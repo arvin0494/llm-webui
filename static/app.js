@@ -207,6 +207,7 @@ $('aAvatar').onchange = e => {
     appearance.avatar = reader.result; // data URL, gif keeps animating
     try { localStorage.setItem('llmwebui-appearance', JSON.stringify(appearance)); }
     catch { alert('Avatar too large for browser storage; use a smaller gif.'); return; }
+    applyAppName(); // brand icon + favicon follow the avatar
     if (currentId !== null) openChat(currentId); // re-render avatars
   };
   reader.readAsDataURL(file);
