@@ -163,6 +163,10 @@ function applyAppName() {
   const name = appearance.appName || 'llm-webui';
   $('brandName').textContent = name;
   document.title = name;
+  const icon = appearance.avatar || '/avatar.gif';
+  document.querySelector('.brandAvatar').src = icon;
+  const fav = $('favicon');
+  if (fav) fav.href = icon;
 }
 $('aAppName').value = appearance.appName || '';
 $('aAppName').oninput = e => {
