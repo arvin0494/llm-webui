@@ -16,20 +16,25 @@ pub struct StatusView {
     error: Option<String>,
 }
 
-/// GET /api/status — model list from {base_url}/models, Bearer when set.
-pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
-    // Snapshot the config and drop the lock before any await.
-    let (base_url, api_key) = {
-        let cfg = state
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        (cfg.base_url.clone(), cfg.api_key.clone())
-    };
+#[derive(Deserialize)]
+pub struct ProbeRequest {
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+/// Model-list probe shared by GET /api/status (configured connection) and
+/// POST /api/status (client-supplied connection). Never fails: every error
+/// mode degrades to ok:false.
+async fn probe_models(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+) -> StatusView {
     // base_url already carries the /v1 prefix, so /models hangs off it.
     let url = format!("{}/models", base_url.trim_end_matches('/'));
 
-    let mut request = state.http.get(url).timeout(Duration::from_secs(5));
+    let mut request = http.get(url).timeout(Duration::from_secs(5));
     if !api_key.is_empty() {
         request = request.bearer_auth(api_key);
     }
@@ -37,20 +42,20 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     let resp = match request.send().await {
         Ok(r) => r,
         Err(e) => {
-            return Json(StatusView {
+            return StatusView {
                 ok: false,
                 models: Vec::new(),
                 error: Some(format!("cannot reach LLM server: {e}")),
-            })
+            };
         }
     };
 
     if !resp.status().is_success() {
-        return Json(StatusView {
+        return StatusView {
             ok: false,
             models: Vec::new(),
             error: Some(format!("LLM server returned HTTP {}", resp.status().as_u16())),
-        });
+        };
     }
 
     // A missing body, truncated body or missing "data" array all degrade to
@@ -68,18 +73,56 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Json(StatusView {
+            StatusView {
                 ok: true,
                 models,
                 error: None,
-            })
+            }
         }
-        Err(_) => Json(StatusView {
+        Err(_) => StatusView {
             ok: false,
             models: Vec::new(),
             error: Some("LLM server replied with a non-JSON body".into()),
-        }),
+        },
     }
+}
+
+/// GET /api/status — model list from the configured connection.
+pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
+    // Snapshot the config and drop the lock before any await.
+    let (base_url, api_key) = {
+        let cfg = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (cfg.base_url.clone(), cfg.api_key.clone())
+    };
+    Json(probe_models(&state.http, &base_url, &api_key).await)
+}
+
+/// POST /api/status — same probe against a client-supplied connection
+/// (Connection profiles). An empty base_url degrades to ok:false like any
+/// other unreachable server; this endpoint never 500s.
+pub async fn status_probe(
+    State(state): State<AppState>,
+    body: Json<ProbeRequest>,
+) -> Json<StatusView> {
+    let base_url = body.base_url.trim();
+    if base_url.is_empty() {
+        return Json(StatusView {
+            ok: false,
+            models: Vec::new(),
+            error: Some("empty base_url".into()),
+        });
+    }
+    Json(
+        probe_models(
+            &state.http,
+            base_url,
+            body.api_key.as_deref().unwrap_or(""),
+        )
+        .await,
+    )
 }
 
 #[derive(Deserialize)]
