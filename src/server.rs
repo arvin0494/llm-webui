@@ -139,6 +139,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memories/compact", post(memories::compact_memories))
         .route(
             "/api/status",
+        .route("/api/folders", get(status::folders))
             get(status::status).post(status::status_probe),
         )
         .route("/api/image", get(tools::image_proxy))
