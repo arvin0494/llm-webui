@@ -755,6 +755,7 @@ pub async fn completions(
         searxng_url,
         context7_key,
         repo_path,
+        max_output,
         memory_auto_extract,
     ) = {
         let cfg = state
@@ -771,6 +772,7 @@ pub async fn completions(
             cfg.searxng_url.clone(),
             cfg.context7_api_key.clone(),
             cfg.repo_path.clone(),
+            cfg.max_output,
             cfg.memory_auto_extract,
         )
     };
@@ -970,6 +972,9 @@ pub async fn completions(
     });
     if !effort.is_empty() {
         payload["reasoning_effort"] = json!(effort);
+    }
+    if max_output > 0 {
+        payload["max_tokens"] = json!(max_output);
     }
     if tools_enabled {
         payload["tools"] = tools::definitions();

@@ -256,6 +256,8 @@ async function loadSettings() {
   $('sApiKey').value = '';
   $('sApiKey').placeholder = s.api_key_set ? s.api_key_masked : '(none)';
   $('sAuthToken').placeholder = s.auth_token_set ? s.auth_token_masked : '(none — open access)';
+  $('sCtx').value = s.context_limit || 0;
+  $('sMaxOut').value = s.max_output || 0;
   $('sTemp').value = s.temperature;
   $('sTempNum').value = s.temperature;
   $('sTopP').value = s.top_p;
@@ -278,6 +280,8 @@ async function saveSettings() {
     base_url: $('sBaseUrl').value.trim(),
     model: $('model').value.trim(),
     temperature: parseFloat($('sTempNum').value),
+    context_limit: parseInt($('sCtx').value, 10) || 0,
+    max_output: parseInt($('sMaxOut').value, 10) || 0,
     top_p: parseFloat($('sTopP').value),
     effort: $('sEffort').value,
     system_prompt: $('sSysPrompt').value,

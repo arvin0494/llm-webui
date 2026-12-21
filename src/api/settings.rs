@@ -27,6 +27,7 @@ pub struct SettingsView {
     /// Read-only over HTTP (config file / env only): the composer's meter
     /// estimates against this window; 0 hides the meter.
     context_limit: u64,
+    max_output: u64,
     searxng_url: String,
     context7_key_set: bool,
     memory_auto_extract: bool,
@@ -53,6 +54,8 @@ pub struct SettingsPut {
     memory_auto_extract: Option<bool>,
     compact_auto: Option<bool>,
     stt_url: Option<String>,
+    context_limit: Option<u64>,
+    max_output: Option<u64>,
 }
 
 /// Masked hint for display: "••••" plus the last four characters, a bare
@@ -82,6 +85,7 @@ fn view(cfg: &AppConfig) -> SettingsView {
         effort: cfg.effort.clone(),
         system_prompt: cfg.system_prompt.clone(),
         context_limit: cfg.context_limit,
+        max_output: cfg.max_output,
         searxng_url: cfg.searxng_url.clone(),
         context7_key_set: !cfg.context7_api_key.is_empty(),
         memory_auto_extract: cfg.memory_auto_extract,
@@ -182,6 +186,12 @@ pub async fn put_settings(
     }
     if let Some(b) = body.compact_auto {
         cfg.compact_auto = b;
+    }
+    if let Some(c) = body.context_limit {
+        cfg.context_limit = c;
+    }
+    if let Some(m) = body.max_output {
+        cfg.max_output = m;
     }
     if let Some(u) = body.stt_url {
         cfg.stt_url = u.trim().trim_end_matches('/').to_string();

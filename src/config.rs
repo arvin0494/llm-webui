@@ -21,6 +21,8 @@ pub struct AppConfig {
     /// Token context window the composer's meter estimates against; 0 hides
     /// the meter. File/env only — not editable in the settings UI.
     pub context_limit: u64,
+    /// Max output tokens per reply; 0 = server default.
+    pub max_output: u64,
     /// SearXNG base URL for the web_search tool; empty disables web search.
     pub searxng_url: String,
     pub context7_api_key: String,
@@ -64,6 +66,7 @@ impl Default for AppConfig {
             effort: String::new(),
             system_prompt: String::new(),
             context_limit: 200_000,
+            max_output: 0,
             searxng_url: String::new(),
             context7_api_key: String::new(),
             memory_auto_extract: false,
@@ -148,6 +151,7 @@ struct LlmSec {
     effort: Option<String>,
     system_prompt: Option<String>,
     context_limit: Option<u64>,
+    max_output: Option<u64>,
 }
 
 // Serialization writes the full effective config (no Options).
@@ -205,6 +209,7 @@ struct OutLlm {
     effort: String,
     system_prompt: String,
     context_limit: u64,
+    max_output: u64,
 }
 
 // --- Env overlay helpers ---------------------------------------------------
@@ -311,6 +316,9 @@ impl AppConfig {
                         }
                         if let Some(c) = file.llm.context_limit {
                             cfg.context_limit = c;
+                        }
+                        if let Some(m) = file.llm.max_output {
+                            cfg.max_output = m;
                         }
                         if let Some(u) = file.search.searxng_url {
                             cfg.searxng_url = u;
@@ -421,6 +429,7 @@ impl AppConfig {
                 effort: self.effort.clone(),
                 system_prompt: self.system_prompt.clone(),
                 context_limit: self.context_limit,
+                max_output: self.max_output,
             },
             search: OutSearch {
                 searxng_url: self.searxng_url.clone(),
