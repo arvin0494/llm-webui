@@ -62,6 +62,35 @@ pub fn definitions() -> Value {
                     "required": ["library"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "lan_scan",
+                "description": "Scan the user's LAN for reachable hosts and common open ports. Read-only TCP connect probes, private addresses only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prefix": { "type": "string", "description": "First three octets, e.g. 192.168.1" }
+                    },
+                    "required": ["prefix"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "lan_probe",
+                "description": "HTTP-probe one LAN host:port and return status and page title. Private addresses only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "host": { "type": "string", "description": "Private IP, e.g. 192.168.1.50" },
+                        "port": { "type": "integer", "description": "Port, e.g. 80" }
+                    },
+                    "required": ["host", "port"]
+                }
+            }
         }
     ])
 }
@@ -81,6 +110,8 @@ pub fn detail(name: &str, args: &Value) -> String {
         )
         .trim()
         .to_string(),
+        "lan_scan" => args.get("prefix").and_then(Value::as_str).unwrap_or("").to_string(),
+        "lan_probe" => format!("{}:{}", args.get("host").and_then(Value::as_str).unwrap_or(""), args.get("port").and_then(Value::as_u64).unwrap_or(0)),
         "fetch_url" => args
             .get("url")
             .and_then(Value::as_str)
@@ -145,6 +176,15 @@ pub async fn execute(
                 return ToolOutput::text_only("error: fetch_url needs a url".into());
             }
             fetch_url(searxng_url, url).await
+        }
+        "lan_scan" => {
+            let prefix = args.get("prefix").and_then(Value::as_str).unwrap_or("").trim();
+            lan_scan(prefix).await
+        }
+        "lan_probe" => {
+            let host = args.get("host").and_then(Value::as_str).unwrap_or("").trim();
+            let port = args.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            lan_probe(http, host, port).await
         }
         other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
@@ -754,5 +794,80 @@ mod tests {
         let out = format_results(&body);
         assert!(out.contains("1. A") && out.contains("https://b.example"));
         assert_eq!(format_results(&json!({"results": []})), "no results");
+    }
+}
+
+
+fn is_private_v4(ip: &std::net::Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_loopback()
+}
+
+/// TCP connect sweep of a /24 prefix on common ports. Private only.
+async fn lan_scan(prefix: &str) -> ToolOutput {
+    let parts: Vec<&str> = prefix.split('.').collect();
+    if parts.len() != 3 {
+        return ToolOutput::text_only("error: prefix must look like 192.168.1".into());
+    }
+    let base: std::net::Ipv4Addr = match format!("{prefix}.1").parse() {
+        Ok(ip) if is_private_v4(&ip) => ip,
+        _ => return ToolOutput::text_only("error: only private LAN prefixes are allowed".into()),
+    };
+    let octets = base.octets();
+    const PORTS: [u16; 8] = [22, 80, 443, 7777, 8000, 8080, 8888, 9494];
+    let mut tasks = Vec::new();
+    for host in 1..=254u8 {
+        for port in PORTS {
+            let ip = std::net::Ipv4Addr::new(octets[0], octets[1], octets[2], host);
+            tasks.push(tokio::spawn(async move {
+                let addr = std::net::SocketAddr::from((ip, port));
+                match tokio::time::timeout(Duration::from_millis(300), tokio::net::TcpStream::connect(addr)).await {
+                    Ok(Ok(_)) => Some((ip, port)),
+                    _ => None,
+                }
+            }));
+        }
+    }
+    let mut found: Vec<(std::net::Ipv4Addr, u16)> = Vec::new();
+    for task in tasks {
+        if let Ok(Some(hit)) = task.await {
+            found.push(hit);
+        }
+    }
+    if found.is_empty() {
+        return ToolOutput::text_only(format!("No hosts answered on {prefix}.0/24 (ports {PORTS:?})."));
+    }
+    found.sort();
+    let mut out = format!("Reachable on {prefix}.0/24:\n");
+    for (ip, port) in found {
+        out.push_str(&format!("- {ip}:{port}\n"));
+    }
+    ToolOutput::text_only(out)
+}
+
+/// HTTP probe of one private host:port: status + <title>.
+async fn lan_probe(http: &reqwest::Client, host: &str, port: u16) -> ToolOutput {
+    let ip: std::net::Ipv4Addr = match host.parse() {
+        Ok(ip) if is_private_v4(&ip) => ip,
+        _ => return ToolOutput::text_only("error: only private LAN IPs are allowed".into()),
+    };
+    if port == 0 {
+        return ToolOutput::text_only("error: lan_probe needs a port".into());
+    }
+    let scheme = if port == 443 { "https" } else { "http" };
+    let url = format!("{scheme}://{ip}:{port}/");
+    match http.get(&url).timeout(Duration::from_secs(5)).send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let title = body
+                .split("<title>")
+                .nth(1)
+                .and_then(|s| s.split("</title>").next())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            ToolOutput::text_only(format!("{url} -> HTTP {status} title: {title}"))
+        }
+        Err(e) => ToolOutput::text_only(format!("error: {url} unreachable: {e}")),
     }
 }
