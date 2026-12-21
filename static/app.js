@@ -582,11 +582,8 @@ function renderList() {
     return;
   }
   let lastLabel = null;
-  const sorted = [...chats].sort((a, b) =>
-    String(a.repo_path || '').localeCompare(String(b.repo_path || '')) || b.updated_at - a.updated_at);
-  for (const c of sorted) {
-    const folder = c.repo_path ? c.repo_path.split('/').filter(Boolean).pop() : 'No folder';
-    const label = folder + ' · ' + dayBucket(c.updated_at);
+  for (const c of chats) {
+    const label = dayBucket(c.updated_at);
     if (label !== lastLabel) {
       const g = document.createElement('div'); g.className = 'groupLabel'; g.textContent = label;
       list.appendChild(g); lastLabel = label;
@@ -594,7 +591,8 @@ function renderList() {
     const row = document.createElement('div');
     row.className = 'chatItem' + (c.id === currentId ? ' active' : '');
     const open = document.createElement('button'); open.className = 'open';
-    const t = document.createElement('span'); t.className = 't'; t.textContent = c.title || 'Untitled';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = (c.repo_path ? '📁 ' : '') + (c.title || 'Untitled');
+    if (c.repo_path) open.title = c.repo_path;
     open.appendChild(t);
     open.onclick = () => openChat(c.id);
     const acts = document.createElement('span'); acts.className = 'itemActions';
