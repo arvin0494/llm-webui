@@ -1282,7 +1282,7 @@ mod tests {
         db.add_attachment(Some(msg), "image", "/tmp/a.png", "a.png").expect("a1");
         db.add_attachment(Some(msg), "video", "/tmp/b.mp4", "b.mp4").expect("a2");
         // A second chat keeps its own attachment untouched.
-        let other = db.create_chat("m2", None).expect("chat2");
+        let other = db.create_chat("m2", None, None).expect("chat2");
         let omsg = db.add_message(other.id, "user", "yo", None, None).expect("omsg");
         db.add_attachment(Some(omsg), "image", "/tmp/c.png", "c.png").expect("a3");
         let rows = db.delete_attachments_of_chat(chat.id).expect("rows");

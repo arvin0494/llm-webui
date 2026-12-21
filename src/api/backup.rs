@@ -12,7 +12,7 @@ use crate::server::AppState;
 
 /// Format marker for the dump — `version` bumps when the layout changes.
 const APP_TAG: &str = "llm-webui";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 // --- export ---------------------------------------------------------------
 
@@ -31,6 +31,7 @@ struct ExportChat {
     system_prompt: Option<String>,
     pinned: bool,
     archived: bool,
+    repo_path: Option<String>,
     created_at: i64,
     updated_at: i64,
     messages: Vec<ExportMessage>,
@@ -98,6 +99,7 @@ pub async fn export_history(State(state): State<AppState>) -> Result<impl IntoRe
             system_prompt: c.system_prompt,
             pinned: c.pinned,
             archived: c.archived,
+            repo_path: c.repo_path,
             created_at: c.created_at,
             updated_at: c.updated_at,
             messages,
@@ -142,6 +144,8 @@ struct ImportChat {
     pinned: bool,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    repo_path: Option<String>,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -281,7 +285,11 @@ pub async fn import_history(
         attachments: 0,
     };
     for c in dump.chats {
-        let chat = state.db.create_chat(&c.model, c.system_prompt.as_deref())?;
+        let chat = state.db.create_chat(
+            &c.model,
+            c.system_prompt.as_deref(),
+            c.repo_path.as_deref().filter(|p| !p.trim().is_empty()),
+        )?;
         if !c.title.trim().is_empty() {
             state.db.rename_chat(chat.id, c.title.trim())?;
         }
