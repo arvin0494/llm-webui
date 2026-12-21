@@ -233,6 +233,13 @@
       <button id="addConn" class="ghostBtn">Add connection</button>
     </details>
     <details class="setSec">
+      <summary>Project folders</summary>
+      <p class="note">Local folders the model may browse with list_files/read_file (read-only, only these folders). Saved in this browser.</p>
+      <div id="folderList"></div>
+      <div class="field"><label for="folderPath">Folder path</label><input type="text" id="folderPath" placeholder="/home/you/Projects/tools_inventory"></div>
+      <button id="addFolder" class="ghostBtn">Add folder</button>
+    </details>
+    <details class="setSec">
       <summary>Data</summary>
       <p class="note">Chats are saved on the server (SQLite under data/). Export all chats as JSON for a full backup; a single chat exports as Markdown from the header.</p>
       <div class="field row">

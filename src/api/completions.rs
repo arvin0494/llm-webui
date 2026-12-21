@@ -39,6 +39,8 @@ pub struct ChatRequest {
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
+    pub repo_paths: Vec<String>,
+    #[serde(default)]
     pub api_key: Option<String>,
     /// Ids of previously uploaded attachments to attach to this turn.
     #[serde(default)]
@@ -771,6 +773,11 @@ pub async fn completions(
             cfg.repo_path.clone(),
             cfg.memory_auto_extract,
         )
+    };
+    let repo_path = if body.repo_paths.is_empty() {
+        repo_path
+    } else {
+        body.repo_paths.join("\n")
     };
     let (base_url, api_key) = match body
         .base_url

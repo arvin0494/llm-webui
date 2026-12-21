@@ -1357,7 +1357,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: loadFolders() }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
@@ -1924,3 +1924,33 @@ $('addConn').onclick = () => {
   $('connection').value = name;
 };
 renderConnections();
+
+// --- project folders (model may browse only these) --------------------------
+function loadFolders() {
+  try { return JSON.parse(localStorage.getItem('llmwebui-folders') || '[]'); } catch { return []; }
+}
+function renderFolders() {
+  const list = $('folderList');
+  list.innerHTML = '';
+  for (const p of loadFolders()) {
+    const row = document.createElement('div'); row.className = 'field row';
+    const label = document.createElement('span'); label.textContent = p;
+    const del = document.createElement('button'); del.className = 'dangerBtn'; del.textContent = 'Delete';
+    del.onclick = () => {
+      localStorage.setItem('llmwebui-folders', JSON.stringify(loadFolders().filter(x => x !== p)));
+      renderFolders();
+    };
+    row.append(label, del);
+    list.appendChild(row);
+  }
+}
+$('addFolder').onclick = () => {
+  const p = $('folderPath').value.trim();
+  if (!p) return;
+  const all = loadFolders();
+  if (!all.includes(p)) all.push(p);
+  localStorage.setItem('llmwebui-folders', JSON.stringify(all));
+  $('folderPath').value = '';
+  renderFolders();
+};
+renderFolders();
