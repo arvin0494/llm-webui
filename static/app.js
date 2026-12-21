@@ -581,18 +581,38 @@ function renderList() {
     list.innerHTML = '<div class="emptySide">' + msg + '</div>';
     return;
   }
-  let lastLabel = null;
+  const collapsed = JSON.parse(localStorage.getItem('llmwebui-collapsed-folders') || '{}');
+  const groups = new Map();
   for (const c of chats) {
-    const label = dayBucket(c.updated_at);
-    if (label !== lastLabel) {
-      const g = document.createElement('div'); g.className = 'groupLabel'; g.textContent = label;
-      list.appendChild(g); lastLabel = label;
+    const key = c.repo_path || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+  for (const key of keys) {
+    const head = document.createElement('button');
+    head.className = 'groupLabel folderHead';
+    const name = key ? key.split('/').filter(Boolean).pop() : 'No folder';
+    head.textContent = (collapsed[key] ? '▸ ' : '▾ ') + (key ? '📁 ' : '') + name + ' (' + groups.get(key).length + ')';
+    head.title = key;
+    head.onclick = () => {
+      collapsed[key] = !collapsed[key];
+      localStorage.setItem('llmwebui-collapsed-folders', JSON.stringify(collapsed));
+      renderList();
+    };
+    list.appendChild(head);
+    if (collapsed[key]) continue;
+    for (const c of groups.get(key)) {
+      list.appendChild(chatRow(c));
     }
+  }
+}
+
+function chatRow(c) {
     const row = document.createElement('div');
     row.className = 'chatItem' + (c.id === currentId ? ' active' : '');
     const open = document.createElement('button'); open.className = 'open';
-    const t = document.createElement('span'); t.className = 't'; t.textContent = (c.repo_path ? '📁 ' : '') + (c.title || 'Untitled');
-    if (c.repo_path) open.title = c.repo_path;
+    const t = document.createElement('span'); t.className = 't'; t.textContent = c.title || 'Untitled';
     open.appendChild(t);
     open.onclick = () => openChat(c.id);
     const acts = document.createElement('span'); acts.className = 'itemActions';
@@ -635,8 +655,8 @@ function renderList() {
       refreshList();
     };
     acts.append(pin, arc, ren, del);
-    row.append(open, acts); list.appendChild(row);
-  }
+    row.append(open, acts);
+    return row;
 }
 
 async function openChat(id) {

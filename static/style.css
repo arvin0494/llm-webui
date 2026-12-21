@@ -284,3 +284,5 @@ figure.code figcaption.codeFoot { border-bottom:0; border-top:1px solid var(--li
 .sideSecHead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; opacity: .7; }
 .folderItem { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 .folderItem:hover, .folderItem.active { background: rgba(255,255,255,.08); }
+
+.folderHead { display:block; width:100%; text-align:left; background:none; border:none; color:inherit; cursor:pointer; }
