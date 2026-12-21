@@ -41,6 +41,8 @@ pub struct ChatRequest {
     #[serde(default)]
     pub repo_paths: Vec<String>,
     #[serde(default)]
+    pub file_access: bool,
+    #[serde(default)]
     pub api_key: Option<String>,
     /// Ids of previously uploaded attachments to attach to this turn.
     #[serde(default)]
@@ -777,7 +779,9 @@ pub async fn completions(
         )
     };
     let chat_repo = state.db.get_chat(id).ok().flatten().and_then(|d| d.chat.repo_path);
-    let repo_path = if let Some(p) = chat_repo.filter(|p| !p.trim().is_empty()) {
+    let repo_path = if !body.file_access {
+        String::new()
+    } else if let Some(p) = chat_repo.filter(|p| !p.trim().is_empty()) {
         p
     } else if body.repo_paths.is_empty() {
         repo_path

@@ -1364,7 +1364,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: fileAccessOn ? (activeFolder ? [activeFolder] : loadFolders()) : [] }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, file_access: fileAccessOn, repo_paths: fileAccessOn ? (activeFolder ? [activeFolder] : loadFolders()) : [] }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
