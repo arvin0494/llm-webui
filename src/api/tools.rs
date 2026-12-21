@@ -217,11 +217,30 @@ pub async fn execute(
         }
         "list_files" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim();
-            list_files(repo_path, path)
+            let mut out = String::new();
+            for root in repo_roots(repo_path) {
+                out.push_str(&format!("== {root} ==\n"));
+                out.push_str(&list_files(&root, path).text);
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out = "error: no project folder added (Settings -> Project folders)".into();
+            }
+            ToolOutput::text_only(out)
         }
         "read_file" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim();
-            read_file(repo_path, path)
+            let mut last = String::new();
+            let mut found = None;
+            for root in repo_roots(repo_path) {
+                let r = read_file(&root, path);
+                if !r.text.starts_with("error:") {
+                    found = Some(r);
+                    break;
+                }
+                last = r.text;
+            }
+            found.unwrap_or_else(|| ToolOutput::text_only(last))
         }
         other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
@@ -994,4 +1013,14 @@ fn read_file(repo_path: &str, rel: &str) -> ToolOutput {
         }
         Err(e) => ToolOutput::text_only(format!("error: cannot read {rel}: {e}")),
     }
+}
+
+
+fn repo_roots(repo_path: &str) -> Vec<String> {
+    repo_path
+        .split(['\n', ';'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
 }
