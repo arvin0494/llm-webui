@@ -1973,6 +1973,7 @@ function renderFolderSide() {
       activeFolder = p;
       localStorage.setItem('llmwebui-active-folder', p);
       renderFolderSide();
+      fileAccessOn = true; localStorage.setItem('llmwebui-file-access','1'); renderFileAccess();
       $('newChat').click();
     };
     list.appendChild(b);
@@ -2019,6 +2020,7 @@ async function openFolderPicker(path) {
     activeFolder = data.path;
     localStorage.setItem('llmwebui-active-folder', activeFolder);
     renderFolderSide();
+    fileAccessOn = true; localStorage.setItem('llmwebui-file-access','1'); renderFileAccess();
     dlg.close();
     $('newChat').click();
   };

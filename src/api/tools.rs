@@ -863,7 +863,7 @@ async fn lan_scan(prefix: &str) -> ToolOutput {
     if prefix.contains(',') {
         let mut out = String::new();
         for p in prefix.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            out.push_str(&Box::pin(lan_scan(p)).await.text);
+            out.push_str(&lan_scan(p).await.text);
             out.push('\n');
         }
         return ToolOutput::text_only(out);
@@ -975,7 +975,7 @@ fn list_files(repo_path: &str, rel: &str) -> ToolOutput {
                 return;
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            if SKIP_DIRS.contains(&name.as_str()) {
+            if SKIP_DIRS.contains(&name.as_str()) || is_secret_name(&name) {
                 continue;
             }
             let path = entry.path();
@@ -998,7 +998,18 @@ fn list_files(repo_path: &str, rel: &str) -> ToolOutput {
     ToolOutput::text_only(out)
 }
 
+fn is_secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n == ".env" || n.starts_with(".env.") || n == "config.toml"
+        || n.ends_with(".pem") || n.ends_with(".key") || n.contains("secret")
+        || n.contains("credential") || n == "id_rsa" || n == "id_ed25519"
+}
+
 fn read_file(repo_path: &str, rel: &str) -> ToolOutput {
+    let base = rel.rsplit('/').next().unwrap_or(rel);
+    if is_secret_name(base) {
+        return ToolOutput::text_only("error: secret files are blocked".into());
+    }
     if rel.is_empty() {
         return ToolOutput::text_only("error: read_file needs a path".into());
     }
