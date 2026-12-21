@@ -20,7 +20,7 @@ api_key = ""       # leave empty if the server needs no key
 model = ""         # empty = pick from the server's model list in the UI
 temperature = 0.75
 top_p = 0.95
-effort = ""        # "" | low | medium | high
+effort = ""        # "" | low | medium | high | xhigh
 system_prompt = "" # global prompt for every chat; a chat may override it in the UI
 context_limit = 200000
 max_output = 0     # max reply tokens; 0 = server default # token window for the composer's estimate meter; 0 hides it

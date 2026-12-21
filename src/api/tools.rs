@@ -1090,16 +1090,21 @@ fn search_files(repo_path: &str, pattern: &str) -> ToolOutput {
                 continue;
             }
             let path = entry.path();
+            // Never follow symlinks out of the project folder.
+            match std::fs::canonicalize(&path) {
+                Ok(c) if c.starts_with(root) => {}
+                _ => continue,
+            }
             if path.is_dir() {
                 walk(&path, root, pattern, out, hits);
+            } else if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 512_000 {
+                continue;
             } else if let Ok(text) = std::fs::read_to_string(&path) {
-                if text.len() > 512_000 {
-                    continue;
-                }
                 for (i, line) in text.lines().enumerate() {
                     if line.contains(pattern) {
                         let rel = path.strip_prefix(root).unwrap_or(&path).display();
-                        out.push_str(&format!("{rel}:{}: {}\n", i + 1, line.trim()));
+                        let shown: String = line.trim().chars().take(300).collect();
+                        out.push_str(&format!("{rel}:{}: {shown}\n", i + 1));
                         *hits += 1;
                         if *hits >= 100 {
                             return;

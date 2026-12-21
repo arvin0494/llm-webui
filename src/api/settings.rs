@@ -152,9 +152,9 @@ pub async fn put_settings(
         }
     }
     if let Some(e) = body.effort.as_deref() {
-        if !matches!(e, "" | "low" | "medium" | "high") {
+        if !matches!(e, "" | "low" | "medium" | "high" | "xhigh") {
             return Err(AppError::BadRequest(
-                "effort must be low, medium, high or empty".into(),
+                "effort must be low, medium, high, xhigh or empty".into(),
             ));
         }
     }
