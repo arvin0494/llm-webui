@@ -259,7 +259,9 @@ impl Db {
             }
         }
         let conn = Connection::open(path)?;
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
         conn.execute_batch(SCHEMA)?;
+        let _ = conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);");
         migrate(&conn)?;
         Ok(Db { conn: Arc::new(Mutex::new(conn)) })
     }
@@ -846,6 +848,12 @@ impl Db {
 
     /// All attachment rows of a chat (via its messages) — collected BEFORE the
     /// chat is deleted so callers can remove the files from disk.
+    pub fn delete_attachment(&self, id: i64) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn delete_attachments_of_chat(&self, chat_id: i64) -> rusqlite::Result<Vec<AttachmentRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(

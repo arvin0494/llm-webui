@@ -71,11 +71,11 @@ fn classify(content_type: Option<&str>, file_name: &str) -> Option<(&'static str
     if kind_for_ext(&name_ext).is_some() {
         return Some((kind, name_ext));
     }
-    let subtype = ct.rsplit('/').next().unwrap_or("");
+    let subtype: String = ct.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     if subtype.is_empty() {
         Some((kind, "bin".to_string()))
     } else {
-        Some((kind, subtype.to_string()))
+        Some((kind, subtype))
     }
 }
 
@@ -134,11 +134,15 @@ pub async fn upload(
     std::fs::create_dir_all(&dir)
         .map_err(|e| AppError::Internal(format!("cannot create attachment dir: {e}")))?;
     let path = dir.join(format!("{id}.{ext}"));
-    std::fs::write(&path, &bytes)
-        .map_err(|e| AppError::Internal(format!("cannot write attachment: {e}")))?;
-    state
-        .db
-        .set_attachment_path(id, &path.to_string_lossy())?;
+    if let Err(e) = std::fs::write(&path, &bytes) {
+        let _ = state.db.delete_attachment(id);
+        return Err(AppError::Internal(format!("cannot write attachment: {e}")));
+    }
+    if let Err(e) = state.db.set_attachment_path(id, &path.to_string_lossy()) {
+        let _ = std::fs::remove_file(&path);
+        let _ = state.db.delete_attachment(id);
+        return Err(e.into());
+    }
 
     Ok(Json(json!({
         "id": id,
@@ -179,6 +183,7 @@ pub async fn get_attachment(
                 [
                     (header::CONTENT_TYPE, mime.as_str()),
                     (header::ACCEPT_RANGES, "bytes"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
                 bytes,
             )
@@ -210,6 +215,7 @@ pub async fn get_attachment(
                     (header::CONTENT_TYPE, mime),
                     (header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}")),
                     (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 ],
                 buf,
             )

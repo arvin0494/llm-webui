@@ -26,7 +26,7 @@ impl AppError {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
             AppError::TooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m.clone()),
             AppError::Upstream(m) => (StatusCode::BAD_GATEWAY, m.clone()),
-            AppError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m.clone()),
+            AppError::Internal(m) => { tracing::error!("internal error: {m}"); (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()) }
         }
     }
 }

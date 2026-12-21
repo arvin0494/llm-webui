@@ -450,7 +450,13 @@ impl AppConfig {
         };
         let text = toml::to_string_pretty(&out)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(&self.config_path, text)
+        std::fs::write(&self.config_path, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.config_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 }
 

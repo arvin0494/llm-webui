@@ -144,6 +144,13 @@ pub async fn put_settings(
             ));
         }
     }
+    if let Some(tok) = body.auth_token.as_deref() {
+        if !tok.is_empty() && tok.chars().count() < 8 {
+            return Err(AppError::BadRequest(
+                "auth_token must be at least 8 characters".into(),
+            ));
+        }
+    }
     if let Some(e) = body.effort.as_deref() {
         if !matches!(e, "" | "low" | "medium" | "high") {
             return Err(AppError::BadRequest(
