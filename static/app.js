@@ -1357,7 +1357,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
     const res = await fetch('/api/chats/' + currentId + '/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: activeFolder ? [activeFolder] : loadFolders() }),
+      body: JSON.stringify({ text: userText, model: modelOverride || $('model').value.trim(), regenerate: regenerate, continue_generation: !!continueGen, ...(activeConnection() ? { base_url: activeConnection().url, api_key: activeConnection().key } : {}), attachment_ids: attachmentIds || [], web_search: webSearchOn, repo_paths: fileAccessOn ? (activeFolder ? [activeFolder] : loadFolders()) : [] }),
       signal: aborter.signal,
     });
     if (res.status === 401) {
@@ -2027,3 +2027,17 @@ async function openFolderPicker(path) {
   if (!dlg.open) dlg.showModal();
 }
 renderFolderSide();
+
+// --- file access toggle ------------------------------------------------------
+let fileAccessOn = localStorage.getItem('llmwebui-file-access') === '1';
+function renderFileAccess() {
+  const btn = $('fileAccessToggle');
+  btn.classList.toggle('on', fileAccessOn);
+  btn.setAttribute('aria-pressed', String(fileAccessOn));
+}
+$('fileAccessToggle').onclick = () => {
+  fileAccessOn = !fileAccessOn;
+  localStorage.setItem('llmwebui-file-access', fileAccessOn ? '1' : '0');
+  renderFileAccess();
+};
+renderFileAccess();
