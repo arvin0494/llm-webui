@@ -139,9 +139,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/memories/compact", post(memories::compact_memories))
         .route(
             "/api/status",
-        .route("/api/folders", get(status::folders))
             get(status::status).post(status::status_probe),
         )
+        .route("/api/folders", get(status::folders))
         .route("/api/image", get(tools::image_proxy))
         .route("/api/transcribe", post(transcribe::transcribe))
         // Auth gate (no-op while [server] auth_token is empty). Layered
