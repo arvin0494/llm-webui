@@ -1974,16 +1974,56 @@ function renderFolderSide() {
     list.appendChild(b);
   }
 }
-$('addFolderSide').onclick = () => {
-  const p = prompt('Project folder path (on the server):');
-  if (!p || !p.trim()) return;
-  const all = loadFolders();
-  if (!all.includes(p.trim())) all.push(p.trim());
-  localStorage.setItem('llmwebui-folders', JSON.stringify(all));
-  renderFolders();
-  activeFolder = p.trim();
-  localStorage.setItem('llmwebui-active-folder', activeFolder);
-  renderFolderSide();
-  $('newChat').click();
-};
+$('addFolderSide').onclick = () => openFolderPicker('');
+async function openFolderPicker(path) {
+  const data = await api('GET', '/api/folders?path=' + encodeURIComponent(path));
+  let dlg = $('folderPicker');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'folderPicker';
+    document.body.appendChild(dlg);
+  }
+  dlg.innerHTML = '';
+  const head = document.createElement('div');
+  head.textContent = data.path;
+  head.style.cssText = 'font-weight:600;margin-bottom:8px;word-break:break-all';
+  dlg.appendChild(head);
+  const up = document.createElement('button');
+  up.textContent = '.. (up)';
+  up.className = 'ghostBtn';
+  up.onclick = () => openFolderPicker(data.path.replace(/\/[^/]*\/?$/, '') || '/');
+  dlg.appendChild(up);
+  const list = document.createElement('div');
+  list.style.cssText = 'max-height:50vh;overflow:auto;margin:8px 0';
+  for (const d of data.dirs) {
+    const b = document.createElement('button');
+    b.textContent = d.split('/').pop();
+    b.className = 'folderItem';
+    b.onclick = () => openFolderPicker(d);
+    list.appendChild(b);
+  }
+  dlg.appendChild(list);
+  const row = document.createElement('div');
+  const pick = document.createElement('button');
+  pick.textContent = 'Select this folder';
+  pick.className = 'ghostBtn';
+  pick.onclick = () => {
+    const all = loadFolders();
+    if (!all.includes(data.path)) all.push(data.path);
+    localStorage.setItem('llmwebui-folders', JSON.stringify(all));
+    renderFolders();
+    activeFolder = data.path;
+    localStorage.setItem('llmwebui-active-folder', activeFolder);
+    renderFolderSide();
+    dlg.close();
+    $('newChat').click();
+  };
+  const cancel = document.createElement('button');
+  cancel.textContent = 'Cancel';
+  cancel.className = 'ghostBtn';
+  cancel.onclick = () => dlg.close();
+  row.append(pick, cancel);
+  dlg.appendChild(row);
+  if (!dlg.open) dlg.showModal();
+}
 renderFolderSide();

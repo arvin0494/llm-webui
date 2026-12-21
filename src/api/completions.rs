@@ -959,7 +959,7 @@ pub async fn completions(
         );
     }
 
-    let tools_enabled = body.web_search;
+    let tools_enabled = body.web_search || !body.repo_paths.is_empty() || !repo_path.trim().is_empty();
     let mut payload = json!({
         "model": model,
         "messages": messages.clone(),
