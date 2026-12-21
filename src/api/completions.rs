@@ -776,7 +776,10 @@ pub async fn completions(
             cfg.memory_auto_extract,
         )
     };
-    let repo_path = if body.repo_paths.is_empty() {
+    let chat_repo = state.db.get_chat(id).ok().flatten().and_then(|d| d.chat.repo_path);
+    let repo_path = if let Some(p) = chat_repo.filter(|p| !p.trim().is_empty()) {
+        p
+    } else if body.repo_paths.is_empty() {
         repo_path
     } else {
         body.repo_paths.join("\n")

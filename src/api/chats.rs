@@ -26,6 +26,8 @@ pub struct CreateChatBody {
     /// Optional per-chat system prompt; absent or blank means "use global".
     #[serde(default)]
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub repo_path: Option<String>,
 }
 
 /// PATCH accepts any single field or combination; a body with none of them
@@ -76,7 +78,7 @@ pub async fn create_chat(
     State(state): State<AppState>,
     Json(body): Json<CreateChatBody>,
 ) -> Result<Json<ChatRow>, AppError> {
-    Ok(Json(state.db.create_chat(&body.model, norm_prompt(body.system_prompt.as_deref()).as_deref())?))
+    Ok(Json(state.db.create_chat(&body.model, norm_prompt(body.system_prompt.as_deref()).as_deref(), body.repo_path.as_deref().filter(|p| !p.trim().is_empty()))?))
 }
 
 pub async fn get_chat(

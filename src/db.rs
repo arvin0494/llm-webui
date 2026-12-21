@@ -86,6 +86,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         conn.execute_batch("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")?;
     }
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'repo_path'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN repo_path TEXT")?;
+    }
     // Context compaction: summary of messages up to compact_up_to; the
     // originals stay stored and visible, upstream sees summary + recent.
     for (col, ddl) in [
@@ -150,6 +156,8 @@ pub struct ChatRow {
     pub pinned: bool,
     /// Archived chats are hidden unless the list asks for the archive.
     pub archived: bool,
+    /// Project folder this chat is scoped to; None = no folder.
+    pub repo_path: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -236,6 +244,7 @@ fn chat_from_row(r: &rusqlite::Row) -> rusqlite::Result<ChatRow> {
         system_prompt: r.get("system_prompt")?,
         pinned: r.get("pinned")?,
         archived: r.get("archived")?,
+        repo_path: r.get("repo_path")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
     })
@@ -287,7 +296,7 @@ impl Db {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats
+            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats
              WHERE archived = ?1
                AND (title LIKE ?2 ESCAPE '\\'
                  OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?2 ESCAPE '\\'))
@@ -302,7 +311,7 @@ impl Db {
     pub fn all_chats(&self) -> rusqlite::Result<Vec<ChatRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats
+            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats
              ORDER BY pinned DESC, updated_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], chat_from_row)?;
@@ -311,12 +320,12 @@ impl Db {
 
     /// New chat titled "Untitled" until the first user message renames it.
     /// `system_prompt` overrides the global prompt for this chat when set.
-    pub fn create_chat(&self, model: &str, system_prompt: Option<&str>) -> rusqlite::Result<ChatRow> {
+    pub fn create_chat(&self, model: &str, system_prompt: Option<&str>, repo_path: Option<&str>) -> rusqlite::Result<ChatRow> {
         let conn = self.lock();
         let now = now_millis();
         conn.execute(
-            "INSERT INTO chats (title, model, system_prompt, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?3)",
-            params![model, system_prompt, now],
+            "INSERT INTO chats (title, model, system_prompt, repo_path, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?4, ?4)",
+            params![model, system_prompt, repo_path, now],
         )?;
         Ok(ChatRow {
             id: conn.last_insert_rowid(),
@@ -325,6 +334,7 @@ impl Db {
             system_prompt: system_prompt.map(str::to_string),
             pinned: false,
             archived: false,
+            repo_path: repo_path.map(str::to_string),
             created_at: now,
             updated_at: now,
         })
@@ -384,7 +394,7 @@ impl Db {
         let conn = self.lock();
         let chat = conn
             .query_row(
-                "SELECT id, title, model, system_prompt, pinned, archived, created_at, updated_at FROM chats WHERE id = ?1",
+                "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats WHERE id = ?1",
                 params![id],
                 chat_from_row,
             )
@@ -583,7 +593,7 @@ impl Db {
         let Some((title, model, sys_prompt)) = old else {
             return Ok(None);
         };
-        let mut new_chat = self.create_chat(&model, sys_prompt.as_deref())?;
+        let mut new_chat = self.create_chat(&model, sys_prompt.as_deref(), None)?;
         let fork_title = format!("{title} (fork)");
         self.rename_chat(new_chat.id, &fork_title)?;
         new_chat.title = fork_title;
@@ -1129,7 +1139,7 @@ mod tests {
     #[test]
     fn create_and_list_chats() {
         let db = temp_db("create_list");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         assert_eq!(chat.title, "Untitled");
         let list = db.list_chats("", false).expect("list");
         assert_eq!(list.len(), 1);
@@ -1139,7 +1149,7 @@ mod tests {
     #[test]
     fn search_chats_matches_message_content() {
         let db = temp_db("search");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         db.add_message(chat.id, "user", "kumusta world", None, None).expect("msg");
         assert_eq!(db.list_chats("kumusta", false).expect("q").len(), 1);
         // SQLite LIKE is case-insensitive for ASCII, so a different case still matches.
@@ -1150,7 +1160,7 @@ mod tests {
     #[test]
     fn rename_and_delete_chat() {
         let db = temp_db("rename_delete");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         assert!(db.rename_chat(chat.id, "bago").expect("rename"));
         assert_eq!(db.get_chat_title(chat.id).expect("title").as_deref(), Some("bago"));
         assert!(db.delete_chat(chat.id).expect("delete"));
@@ -1163,7 +1173,7 @@ mod tests {
     #[test]
     fn messages_ordered_with_attachments() {
         let db = temp_db("messages");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         let m1 = db.add_message(chat.id, "user", "isa", None, None).expect("m1");
         let m2 = db.add_message(chat.id, "assistant", "dalawa", Some("isip"), Some("~1 tok/s")).expect("m2");
         let msgs = db.list_messages(chat.id).expect("list");
@@ -1182,7 +1192,7 @@ mod tests {
     #[test]
     fn link_attachments_sets_message() {
         let db = temp_db("link");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
         let a1 = db.add_attachment(None, "image", "/tmp/a.png", "a.png").expect("a1");
         let a2 = db.add_attachment(None, "video", "/tmp/b.mp4", "b.mp4").expect("a2");
@@ -1221,7 +1231,7 @@ mod tests {
         }
         // Opening through Db must upgrade the table in place.
         let db = Db::open(&dir.join("app.db")).expect("open via Db");
-        let chat = db.create_chat("m", Some("sys")).expect("create");
+        let chat = db.create_chat("m", Some("sys"), None).expect("create");
         assert_eq!(chat.system_prompt.as_deref(), Some("sys"));
         let detail = db.get_chat(chat.id).expect("get").expect("detail");
         assert_eq!(detail.chat.system_prompt.as_deref(), Some("sys"));
@@ -1231,7 +1241,7 @@ mod tests {
     #[test]
     fn last_user_message_is_the_latest_one() {
         let db = temp_db("last-user");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         assert!(db.last_user_message(chat.id).expect("none yet").is_none());
         db.add_message(chat.id, "user", "first", None, None)
             .expect("msg 1");
@@ -1267,7 +1277,7 @@ mod tests {
     #[test]
     fn delete_attachments_of_chat_returns_rows() {
         let db = temp_db("del_atts");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         let msg = db.add_message(chat.id, "user", "hi", None, None).expect("msg");
         db.add_attachment(Some(msg), "image", "/tmp/a.png", "a.png").expect("a1");
         db.add_attachment(Some(msg), "video", "/tmp/b.mp4", "b.mp4").expect("a2");
@@ -1284,7 +1294,7 @@ mod tests {
     #[test]
     fn variant_rows_hidden_until_activated() {
         let db = temp_db("variants_cycle");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         db.add_message(chat.id, "user", "q", None, None).expect("u");
         let a1 = db
             .add_message(chat.id, "assistant", "v1", None, None)
@@ -1326,7 +1336,7 @@ mod tests {
     #[test]
     fn edit_truncation_removes_variant_rows() {
         let db = temp_db("variants_edit");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         let u1 = db
             .add_message(chat.id, "user", "q1", None, None)
             .expect("u1");
@@ -1375,7 +1385,7 @@ mod tests {
             ).expect("old schema");
         }
         let db = Db::open(&dir.join("app.db")).expect("open via Db");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         db.add_message(chat.id, "user", "q", None, None).expect("u");
         let a1 = db
             .add_message(chat.id, "assistant", "v1", None, None)
@@ -1408,7 +1418,7 @@ mod tests {
             ).expect("old schema");
         }
         let db = Db::open(&dir.join("app.db")).expect("open via Db");
-        let chat = db.create_chat("m", None).expect("create");
+        let chat = db.create_chat("m", None, None).expect("create");
         assert!(
             !chat.pinned && !chat.archived,
             "migrated rows default to off"
