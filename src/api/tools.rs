@@ -863,7 +863,7 @@ async fn lan_scan(prefix: &str) -> ToolOutput {
     if prefix.contains(',') {
         let mut out = String::new();
         for p in prefix.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            out.push_str(&lan_scan(p).await.text);
+            out.push_str(&Box::pin(lan_scan(p)).await.text);
             out.push('\n');
         }
         return ToolOutput::text_only(out);
