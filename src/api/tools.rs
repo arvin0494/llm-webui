@@ -71,7 +71,7 @@ pub fn definitions() -> Value {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "prefix": { "type": "string", "description": "First three octets, e.g. 192.168.1" }
+                        "prefix": { "type": "string", "description": "First three octets, comma-separated for multiple subnets, e.g. 192.168.1,192.168.13,10.0.0" }
                     },
                     "required": ["prefix"]
                 }
@@ -804,6 +804,14 @@ fn is_private_v4(ip: &std::net::Ipv4Addr) -> bool {
 
 /// TCP connect sweep of a /24 prefix on common ports. Private only.
 async fn lan_scan(prefix: &str) -> ToolOutput {
+    if prefix.contains(',') {
+        let mut out = String::new();
+        for p in prefix.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            out.push_str(&lan_scan(p).await.text);
+            out.push('\n');
+        }
+        return ToolOutput::text_only(out);
+    }
     let parts: Vec<&str> = prefix.split('.').collect();
     if parts.len() != 3 {
         return ToolOutput::text_only("error: prefix must look like 192.168.1".into());
