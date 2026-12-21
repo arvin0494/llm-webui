@@ -118,6 +118,20 @@ pub fn definitions() -> Value {
                     "required": ["path"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_files",
+                "description": "Search text inside the project folder (like grep). Returns file:line matches. Use to find code without reading whole files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": { "type": "string", "description": "Text to search for" }
+                    },
+                    "required": ["pattern"]
+                }
+            }
         }
     ])
 }
@@ -137,6 +151,7 @@ pub fn detail(name: &str, args: &Value) -> String {
         )
         .trim()
         .to_string(),
+        "search_files" => args.get("pattern").and_then(Value::as_str).unwrap_or("").to_string(),
         "list_files" | "read_file" => args.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
         "lan_scan" => args.get("prefix").and_then(Value::as_str).unwrap_or("").to_string(),
         "lan_probe" => format!("{}:{}", args.get("host").and_then(Value::as_str).unwrap_or(""), args.get("port").and_then(Value::as_u64).unwrap_or(0)),
@@ -241,6 +256,17 @@ pub async fn execute(
                 last = r.text;
             }
             found.unwrap_or_else(|| ToolOutput::text_only(last))
+        }
+        "search_files" => {
+            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("").trim();
+            let mut out = String::new();
+            for root in repo_roots(repo_path) {
+                out.push_str(&search_files(&root, pattern).text);
+            }
+            if out.is_empty() {
+                out = "no matches".into();
+            }
+            ToolOutput::text_only(out)
         }
         other => ToolOutput::text_only(format!("error: unknown tool {other}")),
     }
@@ -1034,4 +1060,55 @@ fn repo_roots(repo_path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+
+fn search_files(repo_path: &str, pattern: &str) -> ToolOutput {
+    if pattern.is_empty() {
+        return ToolOutput::text_only("error: search_files needs a pattern".into());
+    }
+    let root = match repo_join(repo_path, "") {
+        Ok(p) => p,
+        Err(e) => return ToolOutput::text_only(e),
+    };
+    let mut out = String::new();
+    let mut hits = 0;
+    fn walk(dir: &std::path::Path, root: &std::path::Path, pattern: &str, out: &mut String, hits: &mut usize) {
+        if *hits >= 100 {
+            return;
+        }
+        let entries = match std::fs::read_dir(dir) {
+            Ok(rd) => rd.flatten().collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        for entry in entries {
+            if *hits >= 100 {
+                return;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if SKIP_DIRS.contains(&name.as_str()) || is_secret_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, pattern, out, hits);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                if text.len() > 512_000 {
+                    continue;
+                }
+                for (i, line) in text.lines().enumerate() {
+                    if line.contains(pattern) {
+                        let rel = path.strip_prefix(root).unwrap_or(&path).display();
+                        out.push_str(&format!("{rel}:{}: {}\n", i + 1, line.trim()));
+                        *hits += 1;
+                        if *hits >= 100 {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    walk(&root, &root, pattern, &mut out, &mut hits);
+    ToolOutput::text_only(out)
 }
