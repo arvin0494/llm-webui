@@ -2102,3 +2102,16 @@ addGroupBtn.onclick = async () => {
   renderList();
 };
 document.querySelector('.sideSecHead').appendChild(addGroupBtn);
+
+// --- light/dark theme --------------------------------------------------------
+function applyTheme() {
+  const theme = localStorage.getItem('llmwebui-theme') || 'dark';
+  document.documentElement.dataset.theme = theme;
+  $('themeToggle').textContent = theme === 'light' ? '☾' : '☀';
+}
+$('themeToggle').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  localStorage.setItem('llmwebui-theme', next);
+  applyTheme();
+};
+applyTheme();
