@@ -1389,6 +1389,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
   setStreaming(true);
   aborter = new AbortController();
   let out = '', reasoning = '', gotDone = false, gotError = false;
+  const roundMarkOut = 0, roundMarkReasoning = 0;
   let lastRender = 0; // throttle markdown re-render on long generations
   // True once the response headers arrived: streaming began and the server
   // has linked the attachments. Anything that fails before this point is a
