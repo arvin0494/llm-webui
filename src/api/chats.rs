@@ -28,6 +28,8 @@ pub struct CreateChatBody {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub repo_path: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 /// PATCH accepts any single field or combination; a body with none of them
@@ -104,6 +106,7 @@ pub async fn update_chat(
         && body.pinned.is_none()
         && body.archived.is_none()
         && body.repo_path.is_none()
+        && body.group_name.is_none()
     {
         return Err(AppError::BadRequest("nothing to update".into()));
     }
@@ -119,6 +122,10 @@ pub async fn update_chat(
     if let Some(p) = body.repo_path.as_deref() {
         let p = p.trim();
         state.db.set_chat_repo_path(id, if p.is_empty() { None } else { Some(p) })?;
+    }
+    if let Some(g) = body.group_name.as_deref() {
+        let g = g.trim();
+        state.db.set_chat_group(id, if g.is_empty() { None } else { Some(g) })?;
     }
     if body.pinned.is_some() || body.archived.is_some() {
         state.db.set_chat_flags(id, body.pinned, body.archived)?;

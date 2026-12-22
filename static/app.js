@@ -589,16 +589,17 @@ function renderList() {
   const collapsed = JSON.parse(localStorage.getItem('llmwebui-collapsed-folders') || '{}');
   const groups = new Map();
   for (const c of chats) {
-    const key = c.repo_path || '';
+    const key = c.repo_path || (c.group_name ? 'group:' + c.group_name : '');
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(c);
   }
+  for (const g of JSON.parse(localStorage.getItem('llmwebui-groups') || '[]')) if (!groups.has('group:' + g)) groups.set('group:' + g, []);
   const keys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
   for (const key of keys) {
     const head = document.createElement('button');
     head.className = 'groupLabel folderHead';
-    const name = key ? key.split('/').filter(Boolean).pop() : 'No folder';
-    head.textContent = (collapsed[key] ? '▸ ' : '▾ ') + (key ? '📁 ' : '') + name + ' (' + groups.get(key).length + ')';
+    const name = key.startsWith('group:') ? key.slice(6) : key ? key.split('/').filter(Boolean).pop() : 'No folder';
+    head.textContent = (collapsed[key] ? '▸ ' : '▾ ') + (key && !key.startsWith('group:') ? '📁 ' : key ? '🗂 ' : '') + name + ' (' + groups.get(key).length + ')';
     head.title = key;
     head.ondragover = e => { e.preventDefault(); head.classList.add('dropOn'); };
     head.ondragleave = () => head.classList.remove('dropOn');
@@ -607,7 +608,7 @@ function renderList() {
       head.classList.remove('dropOn');
       const cid = e.dataTransfer.getData('text/chat-id');
       if (!cid) return;
-      try { await api('PATCH', '/api/chats/' + cid, { repo_path: key }); }
+      try { await api('PATCH', '/api/chats/' + cid, key.startsWith('group:') ? { repo_path: '', group_name: key.slice(6) } : { repo_path: key, group_name: '' }); }
       catch (err) { alert('Move failed: ' + err.message); }
       refreshList();
     };
@@ -2086,3 +2087,18 @@ $('fileAccessToggle').onclick = () => {
   renderFileAccess();
 };
 renderFileAccess();
+
+// --- chat groups (No folder grouping) ---------------------------------------
+const addGroupBtn = document.createElement('button');
+addGroupBtn.className = 'iconBtn';
+addGroupBtn.textContent = '🗂+';
+addGroupBtn.title = 'Add chat group (drag chats into it)';
+addGroupBtn.onclick = async () => {
+  const name = prompt('Group name:');
+  if (!name || !name.trim()) return;
+  const groups = JSON.parse(localStorage.getItem('llmwebui-groups') || '[]');
+  if (!groups.includes(name.trim())) groups.push(name.trim());
+  localStorage.setItem('llmwebui-groups', JSON.stringify(groups));
+  renderList();
+};
+document.querySelector('.sideSecHead').appendChild(addGroupBtn);

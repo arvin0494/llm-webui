@@ -92,6 +92,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         conn.execute_batch("ALTER TABLE chats ADD COLUMN repo_path TEXT")?;
     }
+    let has: i64 = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'group_name'")?
+        .query_row([], |r| r.get(0))?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN group_name TEXT")?;
+    }
     // Context compaction: summary of messages up to compact_up_to; the
     // originals stay stored and visible, upstream sees summary + recent.
     for (col, ddl) in [
@@ -158,6 +164,7 @@ pub struct ChatRow {
     pub archived: bool,
     /// Project folder this chat is scoped to; None = no folder.
     pub repo_path: Option<String>,
+    pub group_name: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -245,6 +252,7 @@ fn chat_from_row(r: &rusqlite::Row) -> rusqlite::Result<ChatRow> {
         pinned: r.get("pinned")?,
         archived: r.get("archived")?,
         repo_path: r.get("repo_path")?,
+        group_name: r.get("group_name")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
     })
@@ -298,7 +306,7 @@ impl Db {
         let conn = self.lock();
         let pattern = format!("%{}%", escape_like(q));
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats
+            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, group_name, created_at, updated_at FROM chats
              WHERE archived = ?1
                AND (title LIKE ?2 ESCAPE '\\'
                  OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?2 ESCAPE '\\'))
@@ -313,7 +321,7 @@ impl Db {
     pub fn all_chats(&self) -> rusqlite::Result<Vec<ChatRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats
+            "SELECT id, title, model, system_prompt, pinned, archived, repo_path, group_name, created_at, updated_at FROM chats
              ORDER BY pinned DESC, updated_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], chat_from_row)?;
@@ -326,7 +334,7 @@ impl Db {
         let conn = self.lock();
         let now = now_millis();
         conn.execute(
-            "INSERT INTO chats (title, model, system_prompt, repo_path, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?4, ?4)",
+            "INSERT INTO chats (title, model, system_prompt, repo_path, group_name, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?4, ?4)",
             params![model, system_prompt, repo_path, now],
         )?;
         Ok(ChatRow {
@@ -337,6 +345,7 @@ impl Db {
             pinned: false,
             archived: false,
             repo_path: repo_path.map(str::to_string),
+            group_name: None,
             created_at: now,
             updated_at: now,
         })
@@ -359,6 +368,12 @@ impl Db {
             "UPDATE chats SET repo_path = ?1 WHERE id = ?2",
             params![repo_path, id],
         )?;
+        Ok(())
+    }
+
+    pub fn set_chat_group(&self, id: i64, group_name: Option<&str>) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute("UPDATE chats SET group_name = ?1 WHERE id = ?2", params![group_name, id])?;
         Ok(())
     }
 
@@ -405,7 +420,7 @@ impl Db {
         let conn = self.lock();
         let chat = conn
             .query_row(
-                "SELECT id, title, model, system_prompt, pinned, archived, repo_path, created_at, updated_at FROM chats WHERE id = ?1",
+                "SELECT id, title, model, system_prompt, pinned, archived, repo_path, group_name, created_at, updated_at FROM chats WHERE id = ?1",
                 params![id],
                 chat_from_row,
             )
