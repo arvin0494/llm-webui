@@ -109,11 +109,13 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read one text file from the user's configured local repo folder by relative path.",
+                "description": "Read one text file from the project folder by relative path. Long files are truncated; use offset (1-based line) and limit (lines) to read the rest in chunks.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Relative path, e.g. inventory/views.py" }
+                        "path": { "type": "string", "description": "Relative path, e.g. inventory/views.py" },
+                        "offset": { "type": "integer", "description": "Start line, 1-based" },
+                        "limit": { "type": "integer", "description": "Max lines to return" }
                     },
                     "required": ["path"]
                 }
@@ -248,7 +250,7 @@ pub async fn execute(
             let mut last = String::new();
             let mut found = None;
             for root in repo_roots(repo_path) {
-                let r = read_file(&root, path);
+                let r = read_file(&root, path, args.get("offset").and_then(Value::as_u64).unwrap_or(1) as usize, args.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize);
                 if !r.text.starts_with("error:") {
                     found = Some(r);
                     break;
@@ -1031,7 +1033,7 @@ fn is_secret_name(name: &str) -> bool {
         || n.contains("credential") || n == "id_rsa" || n == "id_ed25519"
 }
 
-fn read_file(repo_path: &str, rel: &str) -> ToolOutput {
+fn read_file(repo_path: &str, rel: &str, offset: usize, limit: usize) -> ToolOutput {
     let base = rel.rsplit('/').next().unwrap_or(rel);
     if is_secret_name(base) {
         return ToolOutput::text_only("error: secret files are blocked".into());
@@ -1045,8 +1047,18 @@ fn read_file(repo_path: &str, rel: &str) -> ToolOutput {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let capped: String = text.chars().take(20000).collect();
-            ToolOutput::text_only(capped)
+            let lines: Vec<&str> = text.lines().collect();
+            let start = offset.saturating_sub(1).min(lines.len());
+            let max_lines = if limit == 0 { 800 } else { limit.min(2000) };
+            let end = (start + max_lines).min(lines.len());
+            let mut out = lines[start..end].join("\n");
+            if out.chars().count() > 30000 {
+                out = out.chars().take(30000).collect();
+            }
+            if end < lines.len() {
+                out.push_str(&format!("\n[truncated: lines {}-{} of {}; call read_file with offset={} to continue]", start + 1, end, lines.len(), end + 1));
+            }
+            ToolOutput::text_only(out)
         }
         Err(e) => ToolOutput::text_only(format!("error: cannot read {rel}: {e}")),
     }
