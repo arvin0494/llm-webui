@@ -53,7 +53,7 @@ pub struct ChatRequest {
 }
 
 /// Tool rounds per turn before a final tool-less answer is forced.
-const MAX_TOOL_ROUNDS: u32 = 5;
+const MAX_TOOL_ROUNDS: u32 = 20;
 
 /// One tool call being accumulated from streamed deltas: id and name arrive
 /// once, arguments in fragments that concatenate.
