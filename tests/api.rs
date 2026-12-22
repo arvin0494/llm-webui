@@ -912,7 +912,7 @@ async fn settings_validation_rejects_bad() {
     assert_eq!(bad2.status().as_u16(), 400);
     let bad3 = client
         .put(format!("{app_url}/api/settings"))
-        .json(&json!({ "effort": "xhigh" }))
+        .json(&json!({ "effort": "ultra" }))
         .send()
         .await
         .expect("put bad effort");

@@ -28,8 +28,6 @@ pub struct CreateChatBody {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub repo_path: Option<String>,
-    #[serde(default)]
-    pub group_name: Option<String>,
 }
 
 /// PATCH accepts any single field or combination; a body with none of them
@@ -49,6 +47,9 @@ pub struct UpdateChatBody {
     /// Move chat into a project folder; empty string clears (No folder).
     #[serde(default)]
     pub repo_path: Option<String>,
+    /// Move chat into a virtual group inside No folder; empty string clears.
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 /// Normalize a submitted prompt: blank (or absent) means "use global" and is

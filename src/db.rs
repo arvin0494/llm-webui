@@ -334,8 +334,8 @@ impl Db {
         let conn = self.lock();
         let now = now_millis();
         conn.execute(
-            "INSERT INTO chats (title, model, system_prompt, repo_path, group_name, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, ?4, ?4)",
-            params![model, system_prompt, repo_path, now],
+            "INSERT INTO chats (title, model, system_prompt, repo_path, group_name, created_at, updated_at) VALUES ('Untitled', ?1, ?2, ?3, NULL, ?4, ?5)",
+            params![model, system_prompt, repo_path, now, now],
         )?;
         Ok(ChatRow {
             id: conn.last_insert_rowid(),
