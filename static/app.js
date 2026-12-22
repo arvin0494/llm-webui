@@ -1450,6 +1450,12 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
             }
           }
         } else if (curEvent === 'tool') {
+          if (d.status === 'running') {
+            // Tool round text (incl. raw <tool_call> blocks) is not the answer.
+            out = out.slice(0, roundMarkOut);
+            reasoning = reasoning.slice(0, roundMarkReasoning);
+            answer.innerHTML = mdToHtml(out);
+          }
           // One line per tool call; the running line flips to done/error.
           toolBox.hidden = false;
           const label = (d.name === 'web_search' ? 'Searching: ' : 'Fetching: ') + (d.detail || '');
