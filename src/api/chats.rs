@@ -44,6 +44,9 @@ pub struct UpdateChatBody {
     /// Move the chat to / out of the archive.
     #[serde(default)]
     pub archived: Option<bool>,
+    /// Move chat into a project folder; empty string clears (No folder).
+    #[serde(default)]
+    pub repo_path: Option<String>,
 }
 
 /// Normalize a submitted prompt: blank (or absent) means "use global" and is
@@ -100,6 +103,7 @@ pub async fn update_chat(
         && body.system_prompt.is_none()
         && body.pinned.is_none()
         && body.archived.is_none()
+        && body.repo_path.is_none()
     {
         return Err(AppError::BadRequest("nothing to update".into()));
     }
@@ -111,6 +115,10 @@ pub async fn update_chat(
     }
     if let Some(s) = body.system_prompt.as_deref() {
         state.db.set_chat_system_prompt(id, norm_prompt(Some(s)).as_deref())?;
+    }
+    if let Some(p) = body.repo_path.as_deref() {
+        let p = p.trim();
+        state.db.set_chat_repo_path(id, if p.is_empty() { None } else { Some(p) })?;
     }
     if body.pinned.is_some() || body.archived.is_some() {
         state.db.set_chat_flags(id, body.pinned, body.archived)?;

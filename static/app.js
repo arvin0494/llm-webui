@@ -600,6 +600,17 @@ function renderList() {
     const name = key ? key.split('/').filter(Boolean).pop() : 'No folder';
     head.textContent = (collapsed[key] ? '▸ ' : '▾ ') + (key ? '📁 ' : '') + name + ' (' + groups.get(key).length + ')';
     head.title = key;
+    head.ondragover = e => { e.preventDefault(); head.classList.add('dropOn'); };
+    head.ondragleave = () => head.classList.remove('dropOn');
+    head.ondrop = async e => {
+      e.preventDefault();
+      head.classList.remove('dropOn');
+      const cid = e.dataTransfer.getData('text/chat-id');
+      if (!cid) return;
+      try { await api('PATCH', '/api/chats/' + cid, { repo_path: key }); }
+      catch (err) { alert('Move failed: ' + err.message); }
+      refreshList();
+    };
     head.onclick = () => {
       collapsed[key] = !collapsed[key];
       localStorage.setItem('llmwebui-collapsed-folders', JSON.stringify(collapsed));
@@ -616,6 +627,8 @@ function renderList() {
 function chatRow(c) {
     const row = document.createElement('div');
     row.className = 'chatItem' + (c.id === currentId ? ' active' : '');
+    row.draggable = true;
+    row.ondragstart = e => e.dataTransfer.setData('text/chat-id', String(c.id));
     const open = document.createElement('button'); open.className = 'open';
     const t = document.createElement('span'); t.className = 't'; t.textContent = c.title || 'Untitled';
     open.appendChild(t);

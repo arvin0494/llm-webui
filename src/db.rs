@@ -353,6 +353,15 @@ impl Db {
     }
 
     /// Set the pin/archive flags; None leaves that flag untouched.
+    pub fn set_chat_repo_path(&self, id: i64, repo_path: Option<&str>) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE chats SET repo_path = ?1 WHERE id = ?2",
+            params![repo_path, id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_chat_flags(
         &self,
         id: i64,

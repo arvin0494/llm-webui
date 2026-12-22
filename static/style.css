@@ -286,3 +286,6 @@ figure.code figcaption.codeFoot { border-bottom:0; border-top:1px solid var(--li
 .folderItem:hover, .folderItem.active { background: rgba(255,255,255,.08); }
 
 .folderHead { display:block; width:100%; text-align:left; background:none; border:none; color:inherit; cursor:pointer; }
+
+.folderHead.dropOn { background: rgba(255,140,0,.25); }
+.chatItem[draggable] { cursor: grab; }
