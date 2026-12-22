@@ -181,6 +181,8 @@ struct Relay {
     /// Server-reported completion tokens (usage chunk), summed over tool
     /// rounds. Zero when the server never reports usage.
     usage_tokens: u64,
+    /// Last round's server-reported prompt tokens (exact context size).
+    prompt_tokens: u64,
     /// Decode seconds accumulated over finished tool rounds (tool wait excluded).
     decode_acc: f64,
     /// Server rejected stream_options once: omit it in later tool rounds.
@@ -299,6 +301,13 @@ impl Relay {
             .and_then(Value::as_u64)
         {
             self.usage_tokens += n;
+        }
+        if let Some(n) = v
+            .get("usage")
+            .and_then(|u| u.get("prompt_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.prompt_tokens = n;
         }
         let delta = v.get("choices")?.get(0)?.get("delta")?;
         if self.tools_enabled {
@@ -566,7 +575,7 @@ impl Relay {
             });
         }
         self.queue
-            .push_back(done_event(tokens, decode_secs, secs, exact));
+            .push_back(done_event(tokens, decode_secs, secs, exact, self.prompt_tokens));
     }
 
     /// Transport broke mid-stream: keep what arrived (marked Interrupted) and
@@ -630,9 +639,9 @@ fn persist_assistant(
     }
 }
 
-fn done_event(tokens: u64, decode_secs: f64, total_secs: f64, exact: bool) -> Event {
+fn done_event(tokens: u64, decode_secs: f64, total_secs: f64, exact: bool, prompt_tokens: u64) -> Event {
     Event::default().event("done").data(
-        json!({ "tokens": tokens, "seconds": decode_secs, "total_seconds": total_secs, "exact": exact })
+        json!({ "tokens": tokens, "seconds": decode_secs, "total_seconds": total_secs, "exact": exact, "prompt_tokens": prompt_tokens })
             .to_string(),
     )
 }
@@ -1076,6 +1085,7 @@ pub async fn completions(
         queue: VecDeque::new(),
         phase: Phase::Streaming,
         usage_tokens: 0,
+        prompt_tokens: 0,
         decode_acc: 0.0,
         strip_usage,
         gen_chars: 0,

@@ -897,10 +897,11 @@ function estimateContextTokens() {
 function updateCtxMeter() {
   const el = $('ctxMeter');
   if (!ctxLimit) { el.hidden = true; return; }
-  const est = estimateContextTokens();
+  const exactCtx = currentChat && currentChat.exactCtx;
+  const est = exactCtx || estimateContextTokens();
   const pct = est / ctxLimit * 100;
   $('ctxFill').style.width = Math.min(100, pct) + '%';
-  $('ctxText').textContent = '~' + fmtTokens(est) + ' / ' + fmtTokens(ctxLimit);
+  $('ctxText').textContent = (exactCtx ? '' : '~') + fmtTokens(est) + ' / ' + fmtTokens(ctxLimit);
   el.classList.toggle('hot', pct > 80);
   el.hidden = false;
 }
@@ -1490,6 +1491,7 @@ async function streamCompletion(userText, regenerate, attachmentIds, continueGen
           answer.innerHTML = mdToHtml(out); // final render: throttle may lag the tail
           addRegen(row);
           row._raw = out;
+          if (d.prompt_tokens && currentChat && streamChatId === currentId) currentChat.exactCtx = d.prompt_tokens + (d.tokens || 0);
           pushAssistant(out, reasoning, meta.textContent, streamChatId);
           if (streamChatId === currentId) maybeAutoPreview(out); // not while in another chat
           if (voice.autoRead && out && streamChatId === currentId) speakText(out);
