@@ -64,6 +64,40 @@ struct ToolCallAcc {
     arguments: String,
 }
 
+/// Some servers/models emit tool calls as raw text instead of structured
+/// delta.tool_calls: <tool_call><function=read_file><parameter=path>x</parameter>
+/// </function></tool_call>. Parse those from the round's text as a fallback.
+fn parse_text_tool_calls(text: &str) -> Vec<ToolCallAcc> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<function=") {
+        rest = &rest[i + 10..];
+        let Some(j) = rest.find('>') else { break };
+        let name = rest[..j].trim().to_string();
+        rest = &rest[j + 1..];
+        let end = rest.find("</function>").unwrap_or(rest.len());
+        let body = &rest[..end];
+        let mut args = serde_json::Map::new();
+        let mut b = body;
+        while let Some(k) = b.find("<parameter=") {
+            b = &b[k + 11..];
+            let Some(m) = b.find('>') else { break };
+            let key = b[..m].trim().to_string();
+            b = &b[m + 1..];
+            let e = b.find("</parameter>").unwrap_or(b.len());
+            let val = b[..e].trim();
+            let v = val.parse::<i64>().map(Value::from).unwrap_or_else(|_| Value::String(val.to_string()));
+            args.insert(key, v);
+            b = &b[e..];
+        }
+        if !name.is_empty() {
+            out.push(ToolCallAcc { id: String::new(), name, arguments: Value::Object(args).to_string() });
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// One placeholder line standing in for an older turn's media: the bytes are
 /// never re-sent upstream, or every later turn would re-upload them and eat
 /// context. The wording tells the model it already viewed the attachment in
@@ -332,10 +366,15 @@ impl Relay {
     /// execute them, append results, and start the next round; otherwise
     /// this was the final answer.
     async fn end_of_round(&mut self) {
-        let calls: Vec<ToolCallAcc> = std::mem::take(&mut self.tool_calls)
+        let mut calls: Vec<ToolCallAcc> = std::mem::take(&mut self.tool_calls)
             .into_iter()
             .filter(|c| !c.name.is_empty())
             .collect();
+        if calls.is_empty() && self.tools_enabled {
+            if let Ok(p) = self.partial.lock() {
+                calls = parse_text_tool_calls(&p.content[self.round_mark.0..]);
+            }
+        }
         if !self.tools_enabled || calls.is_empty() || self.rounds >= MAX_TOOL_ROUNDS {
             self.finalize();
             self.phase = Phase::Done;
